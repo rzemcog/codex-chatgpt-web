@@ -1053,6 +1053,18 @@ function registerIpc({ logger, stateStore }) {
     return { state, credentialsRequired: false, targetMode: mode };
   });
   handle("launcher:set-preference", (_event, key, value) => {
+    if (key === "maxBrowserTabs") {
+      if (typeof value !== "number" || !Number.isFinite(value)) {
+        throw new Error("Max browser tabs must be a finite number");
+      }
+      const clamped = Math.min(12, Math.max(1, Math.round(value)));
+      const next = stateStore.update({ maxBrowserTabs: clamped });
+      if (browserHost) {
+        browserHost.drainManualTurnQueue?.();
+        send("launcher:browser-state", browserHost.snapshot());
+      }
+      return next;
+    }
     const ordinary = key === "keepRunningOnClose" || key === "showBrowserDuringTurns";
     if (!ordinary) throw new Error("Unknown preference");
     return stateStore.update({ [key]: value === true });
@@ -1272,6 +1284,7 @@ async function start() {
     showWindow: showMainWindow,
     getUseTemporaryChats: () => stateStore.read().useTemporaryChats,
     getBrowserInteractionMode: () => stateStore.read().browserInteractionMode,
+    getMaxBrowserTabs: () => stateStore.read().maxBrowserTabs,
   });
   await browserHost.ready();
   const updaterRuntimeRoot = runtimeRootProvider();

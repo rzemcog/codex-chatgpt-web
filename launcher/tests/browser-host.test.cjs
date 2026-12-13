@@ -4375,3 +4375,110 @@ test("off-on-off fresh conversation changes retire completed history before it c
     assert.equal(fixture.turnTabs.get(manual.id), manual);
   }
 });
+
+test("custom maxBrowserTabs updates snapshot and safely allocates ordinals when lowered", () => {
+  const { fixture } = manualTurnFixture();
+  let limit = 3;
+  fixture.getMaxBrowserTabs = () => limit;
+  assert.equal(fixture.snapshot().maxTabs, 3);
+  const tab1 = fixture.beginManualTurn("max_tabs_1", process.pid, "prompt 1");
+  const tab2 = fixture.beginManualTurn("max_tabs_2", process.pid, "prompt 2");
+  const tab3 = fixture.beginManualTurn("max_tabs_3", process.pid, "prompt 3");
+  assert.throws(
+    () => fixture.beginManualTurn("max_tabs_4", process.pid, "prompt 4"),
+    /already has 3 browser tabs/,
+  );
+
+  // Lower limit to 1 while 3 tabs are open; closing one leaves 2 tabs open, still above 1,
+  // and raising back to 3 picks an unused ordinal safely.
+  limit = 1;
+  assert.equal(fixture.snapshot().maxTabs, 1);
+  fixture.confirmManualSent(tab2.tabId);
+  fixture.markManualTurnStarted(tab2.traceId, process.pid);
+  fixture.endManualTurn(tab2.traceId, process.pid, "completed", false);
+  assert.throws(
+    () => fixture.beginManualTurn("max_tabs_4", process.pid, "prompt 4"),
+    /already has 1 browser tabs/,
+  );
+  limit = 3;
+  const tab4 = fixture.beginManualTurn("max_tabs_4", process.pid, "prompt 4");
+  assert.equal(fixture.turnTabs.get(tab4.tabId).ordinal, 2);
+  assert.notEqual(tab4.tabId, tab1.tabId);
+  assert.notEqual(tab4.tabId, tab3.tabId);
+  for (const tab of fixture.turnTabs.values()) clearTimeout(tab.manualDeadlineTimer);
+});
+
+test("manual turn queue wakes in FIFO order on tab release without premature clipboard writes", async () => {
+  const { fixture, clipboardWrites } = manualTurnFixture();
+  fixture.getMaxBrowserTabs = () => 1;
+  const convKey = "a".repeat(64);
+  const first = await fixture.waitManualTurnStart("queue_1", process.pid, "first prompt", convKey);
+  assert.deepEqual(clipboardWrites, ["first prompt"]);
+
+  const secondPromise = fixture.waitManualTurnStart("queue_2", process.pid, "second prompt", convKey, "resume second");
+  const thirdPromise = fixture.waitManualTurnStart("queue_3", process.pid, "third prompt");
+  assert.equal(clipboardWrites.length, 1, "queued turns must not write clipboard before acquiring a slot");
+
+  // Complete first turn with retain=true: slot becomes reclaimable, second wakes and reuses convKey.
+  fixture.confirmManualSent(first.tabId);
+  fixture.markManualTurnStarted("queue_1", process.pid);
+  fixture.endManualTurn("queue_1", process.pid, "completed", true);
+
+  const second = await secondPromise;
+  assert.equal(second.tabId, first.tabId);
+  assert.equal(second.reused, true);
+  assert.deepEqual(clipboardWrites, ["first prompt", "resume second"]);
+
+  // Third turn is still queued until second completes without retention.
+  let thirdSettled = false;
+  void thirdPromise.then(() => { thirdSettled = true; });
+  await Promise.resolve();
+  assert.equal(thirdSettled, false);
+  assert.deepEqual(clipboardWrites, ["first prompt", "resume second"]);
+
+  fixture.confirmManualSent(second.tabId);
+  fixture.markManualTurnStarted("queue_2", process.pid);
+  fixture.endManualTurn("queue_2", process.pid, "completed", false);
+
+  const third = await thirdPromise;
+  assert.equal(third.reused, false);
+  assert.deepEqual(clipboardWrites, ["first prompt", "resume second", "third prompt"]);
+  for (const tab of fixture.turnTabs.values()) clearTimeout(tab.manualDeadlineTimer);
+});
+
+test("queued manual turns support long-poll pending, cancelManualTurn, and AbortSignal cancellation", async () => {
+  const { fixture, clipboardWrites } = manualTurnFixture();
+  fixture.getMaxBrowserTabs = () => 1;
+  const active = await fixture.waitManualTurnStart("active_1", process.pid, "active prompt");
+
+  // Long-poll returns pending while keeping queue position.
+  const pending = await fixture.waitManualTurnStart("queued_cancel", process.pid, "queued cancel", undefined, undefined, false, {
+    observerTimeoutMs: 5,
+  });
+  assert.deepEqual(pending, { status: "pending" });
+  assert.deepEqual(clipboardWrites, ["active prompt"]);
+
+  // Re-attach waiter for queued_cancel, then cancel via cancelManualTurn.
+  const cancelledWait = fixture.waitManualTurnStart("queued_cancel", process.pid, "queued cancel");
+  const abortController = new AbortController();
+  const abortedWait = fixture.waitManualTurnStart("queued_abort", process.pid, "queued abort", undefined, undefined, false, {
+    signal: abortController.signal,
+  });
+  const survivorWait = fixture.waitManualTurnStart("queued_survivor", process.pid, "survivor prompt");
+
+  assert.deepEqual(fixture.cancelManualTurn("queued_cancel", process.pid), { cancelledByUser: true });
+  await assert.rejects(cancelledWait, /already cancelled/);
+
+  abortController.abort(new Error("caller disconnected"));
+  await assert.rejects(abortedWait, /caller disconnected/);
+  assert.deepEqual(clipboardWrites, ["active prompt"]);
+
+  // Releasing active tab wakes only the surviving queued turn.
+  fixture.confirmManualSent(active.tabId);
+  fixture.markManualTurnStarted("active_1", process.pid);
+  fixture.endManualTurn("active_1", process.pid, "completed", false);
+  const survivor = await survivorWait;
+  assert.equal(survivor.reused, false);
+  assert.deepEqual(clipboardWrites, ["active prompt", "survivor prompt"]);
+  for (const tab of fixture.turnTabs.values()) clearTimeout(tab.manualDeadlineTimer);
+});

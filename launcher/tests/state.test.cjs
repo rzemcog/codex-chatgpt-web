@@ -74,6 +74,7 @@ test("launcher state persists onboarding, language, and autostart atomically", (
       autoStart: true,
       keepRunningOnClose: true,
       showBrowserDuringTurns: true,
+      maxBrowserTabs: 5,
       autoApproveToolCalls: false,
       browserInteractionMode: "automatic",
       experimentalBiggerContext: false,
@@ -105,6 +106,7 @@ test("launcher state persists onboarding, language, and autostart atomically", (
       autoStart: true,
       keepRunningOnClose: false,
       showBrowserDuringTurns: true,
+      maxBrowserTabs: 5,
       autoApproveToolCalls: false,
       browserInteractionMode: "automatic",
       experimentalBiggerContext: false,
@@ -187,6 +189,7 @@ test("persisted sidebar corruption is repaired without changing the rest of laun
       autoStart: true,
       keepRunningOnClose: true,
       showBrowserDuringTurns: true,
+      maxBrowserTabs: 5,
       autoApproveToolCalls: false,
       browserInteractionMode: "automatic",
       experimentalBiggerContext: false,
@@ -246,4 +249,28 @@ test("session refresh reminders are deferred by exactly 48 hours", () => {
   assert.equal(SESSION_REFRESH_REMINDER_INTERVAL_MS, 48 * 60 * 60 * 1000);
   assert.equal(nextSessionRefreshReminderAt(now), "2026-08-07T12:00:00.000Z");
   assert.throws(() => nextSessionRefreshReminderAt(Number.NaN), /must be finite/);
+});
+
+test("maxBrowserTabs defaults to 5 and clamps persisted values to 1..12", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-max-tabs-state-"));
+  const file = path.join(root, "state.json");
+  try {
+    assert.equal(createStateStore(file).read().maxBrowserTabs, 5);
+    for (const [raw, expected] of [
+      [0, 1],
+      [-4, 1],
+      [1, 1],
+      [7, 7],
+      [12, 12],
+      [99, 12],
+      [3.6, 4],
+      ["invalid", 5],
+      [null, 5],
+    ]) {
+      fs.writeFileSync(file, JSON.stringify({ version: 1, maxBrowserTabs: raw }));
+      assert.equal(createStateStore(file).read().maxBrowserTabs, expected);
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
