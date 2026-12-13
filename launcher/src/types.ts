@@ -24,6 +24,11 @@ export interface LauncherState {
   experimentalFreshConversationPerTurn: boolean;
   useTemporaryChats: boolean;
   zeroRiskProEnabled: boolean;
+  unfinalizedDetectWebRequest: boolean;
+  unfinalizedWebRequestGraceSec: number;
+  unfinalizedDetectMcpSilence: boolean;
+  unfinalizedMcpSilenceSec: number;
+  unfinalizedOsNotification: boolean;
   sidebarOpen: boolean;
   sidebarWidth: number;
   browserSmokePassed?: boolean;
@@ -76,6 +81,7 @@ export interface BrowserTabState {
   manualDeadlineAt?: string;
   canCopyPrompt?: boolean;
   canConfirmSent?: boolean;
+  unfinalizedSuspected?: boolean;
 }
 
 export interface LogRecord {
@@ -155,6 +161,7 @@ export interface LauncherApi {
   closeBrowserTab(tabId: string): Promise<BrowserState>;
   copyManualPrompt(tabId: string): Promise<BrowserState>;
   confirmManualSent(tabId: string): Promise<BrowserState>;
+  dismissUnfinalizedWarning(tabId: string): Promise<BrowserState>;
   openLogin(): Promise<BrowserState>;
   resetEmbeddedBrowserData(): Promise<BrowserState>;
   openPasskeyLogin(): Promise<BrowserState>;
@@ -191,8 +198,17 @@ export interface LauncherApi {
     targetMode: BrowserInteractionMode;
   }>;
   setPreference(
-    key: "keepRunningOnClose" | "showBrowserDuringTurns",
+    key:
+      | "keepRunningOnClose"
+      | "showBrowserDuringTurns"
+      | "unfinalizedDetectWebRequest"
+      | "unfinalizedDetectMcpSilence"
+      | "unfinalizedOsNotification",
     value: boolean,
+  ): Promise<LauncherState>;
+  setPreference(
+    key: "unfinalizedWebRequestGraceSec" | "unfinalizedMcpSilenceSec",
+    value: number,
   ): Promise<LauncherState>;
   setSidebarState(state: { open: boolean; width: number }): Promise<LauncherState>;
   logs(limit?: number): Promise<LogRecord[]>;

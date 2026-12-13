@@ -40,6 +40,11 @@ const { DEVELOPMENT_PROFILE, resolveLauncherProfile } = require("./profile.cjs")
 const { runtimeBundlePaths } = require("./runtime-command.cjs");
 const { createUpdateController } = require("./update.cjs");
 const {
+  UNFINALIZED_MCP_SILENCE_MAX_SEC,
+  UNFINALIZED_MCP_SILENCE_MIN_SEC,
+  UNFINALIZED_WEB_REQUEST_GRACE_MAX_SEC,
+  UNFINALIZED_WEB_REQUEST_GRACE_MIN_SEC,
+  clampInteger,
   createStateStore,
   nextSessionRefreshReminderAt,
   validateSidebarState,
@@ -665,6 +670,7 @@ function registerIpc({ logger, stateStore }) {
   handle("launcher:browser-tab-close", (_event, tabId) => browserHost.closeTab(tabId));
   handle("launcher:manual-prompt-copy", (_event, tabId) => browserHost.copyManualPrompt(tabId));
   handle("launcher:manual-prompt-sent", (_event, tabId) => browserHost.confirmManualSent(tabId));
+  handle("launcher:manual-unfinalized-dismiss", (_event, tabId) => browserHost.dismissUnfinalizedWarning(tabId));
   handle("launcher:browser-login", async () => {
     const browser = await browserHost.openLogin();
     if (browser.authenticated) {
@@ -1053,9 +1059,43 @@ function registerIpc({ logger, stateStore }) {
     return { state, credentialsRequired: false, targetMode: mode };
   });
   handle("launcher:set-preference", (_event, key, value) => {
-    const ordinary = key === "keepRunningOnClose" || key === "showBrowserDuringTurns";
-    if (!ordinary) throw new Error("Unknown preference");
-    return stateStore.update({ [key]: value === true });
+    if (key === "keepRunningOnClose" || key === "showBrowserDuringTurns") {
+      return stateStore.update({ [key]: value === true });
+    }
+    if (key === "unfinalizedDetectWebRequest"
+      || key === "unfinalizedDetectMcpSilence"
+      || key === "unfinalizedOsNotification") {
+      const state = stateStore.update({ [key]: value === true });
+      browserHost?.refreshUnfinalizedDetection?.();
+      return state;
+    }
+    if (key === "unfinalizedWebRequestGraceSec") {
+      const current = stateStore.read().unfinalizedWebRequestGraceSec;
+      const numeric = typeof value === "number" ? value : Number(value);
+      const clamped = clampInteger(
+        numeric,
+        UNFINALIZED_WEB_REQUEST_GRACE_MIN_SEC,
+        UNFINALIZED_WEB_REQUEST_GRACE_MAX_SEC,
+        current,
+      );
+      const state = stateStore.update({ [key]: clamped });
+      browserHost?.refreshUnfinalizedDetection?.();
+      return state;
+    }
+    if (key === "unfinalizedMcpSilenceSec") {
+      const current = stateStore.read().unfinalizedMcpSilenceSec;
+      const numeric = typeof value === "number" ? value : Number(value);
+      const clamped = clampInteger(
+        numeric,
+        UNFINALIZED_MCP_SILENCE_MIN_SEC,
+        UNFINALIZED_MCP_SILENCE_MAX_SEC,
+        current,
+      );
+      const state = stateStore.update({ [key]: clamped });
+      browserHost?.refreshUnfinalizedDetection?.();
+      return state;
+    }
+    throw new Error("Unknown preference");
   });
   handle("launcher:sidebar-state", (_event, value) => stateStore.update(validateSidebarState(value)));
   handle("launcher:logs", (_event, limit) => logger.recent(limit));
@@ -1272,6 +1312,16 @@ async function start() {
     showWindow: showMainWindow,
     getUseTemporaryChats: () => stateStore.read().useTemporaryChats,
     getBrowserInteractionMode: () => stateStore.read().browserInteractionMode,
+    getUnfinalizedDetectionSettings: () => {
+      const state = stateStore.read();
+      return {
+        webRequestEnabled: state.unfinalizedDetectWebRequest,
+        webRequestGraceSec: state.unfinalizedWebRequestGraceSec,
+        mcpSilenceEnabled: state.unfinalizedDetectMcpSilence,
+        mcpSilenceSec: state.unfinalizedMcpSilenceSec,
+        osNotificationEnabled: state.unfinalizedOsNotification,
+      };
+    },
   });
   await browserHost.ready();
   const updaterRuntimeRoot = runtimeRootProvider();

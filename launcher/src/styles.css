@@ -609,6 +609,21 @@ code {
   content: "";
 }
 
+.browser-tab.is-unfinalized::before {
+  box-shadow: inset 0 -2px 0 var(--color-text-warning);
+}
+
+.browser-tab-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgb(245 158 11 / 18%);
+  color: var(--color-text-warning);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
 .browser-tab > .brand-mark {
   width: 15px;
   height: 15px;
@@ -828,8 +843,31 @@ code {
   text-align: right;
 }
 
-.manual-turn-guide.is-waiting .manual-turn-status {
+.manual-turn-guide.is-waiting .manual-turn-status,
+.manual-turn-guide.is-unfinalized .manual-turn-status {
   color: var(--color-text-warning);
+}
+
+.manual-turn-guide.is-unfinalized {
+  box-shadow: inset 2px 0 0 var(--color-text-warning);
+}
+
+.setting-number-input {
+  width: 84px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xs);
+  background: var(--color-background-control);
+  color: var(--color-text-primary);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.setting-number-input:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .manual-turn-actions {

@@ -108,6 +108,7 @@ class BrowserControlServer {
       ["/v1/manual/wait-sent", "wait-sent"],
       ["/v1/manual/wait-terminal", "wait-terminal"],
       ["/v1/manual/started", "started"],
+      ["/v1/manual/activity", "activity"],
       ["/v1/manual/end", "end"],
       ["/v1/manual/cancel", "cancel"],
     ]).get(request.url);
@@ -274,6 +275,11 @@ class BrowserControlServer {
         }
         if (manualAction === "started") {
           host.markManualTurnStarted(body.traceId, body.helperPid);
+          writeJson(response, 200, { ok: true });
+          return;
+        }
+        if (manualAction === "activity") {
+          host.recordManualMcpActivity(body.traceId, body.helperPid);
           writeJson(response, 200, { ok: true });
           return;
         }

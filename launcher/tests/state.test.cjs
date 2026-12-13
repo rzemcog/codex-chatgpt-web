@@ -82,6 +82,11 @@ test("launcher state persists onboarding, language, and autostart atomically", (
       experimentalFreshConversationPerTurn: false,
       useTemporaryChats: true,
       zeroRiskProEnabled: false,
+      unfinalizedDetectWebRequest: false,
+      unfinalizedWebRequestGraceSec: 5,
+      unfinalizedDetectMcpSilence: false,
+      unfinalizedMcpSilenceSec: 90,
+      unfinalizedOsNotification: true,
       browserSmokePassed: false,
       browserSmokeVersion: null,
       sidebarOpen: true,
@@ -113,6 +118,11 @@ test("launcher state persists onboarding, language, and autostart atomically", (
       experimentalFreshConversationPerTurn: false,
       useTemporaryChats: true,
       zeroRiskProEnabled: false,
+      unfinalizedDetectWebRequest: false,
+      unfinalizedWebRequestGraceSec: 5,
+      unfinalizedDetectMcpSilence: false,
+      unfinalizedMcpSilenceSec: 90,
+      unfinalizedOsNotification: true,
       browserSmokePassed: true,
       browserSmokeVersion: "0.2.0",
       sidebarOpen: true,
@@ -195,6 +205,11 @@ test("persisted sidebar corruption is repaired without changing the rest of laun
       experimentalFreshConversationPerTurn: false,
       useTemporaryChats: true,
       zeroRiskProEnabled: false,
+      unfinalizedDetectWebRequest: false,
+      unfinalizedWebRequestGraceSec: 5,
+      unfinalizedDetectMcpSilence: false,
+      unfinalizedMcpSilenceSec: 90,
+      unfinalizedOsNotification: true,
       browserSmokePassed: false,
       browserSmokeVersion: null,
       sidebarOpen: true,
@@ -236,6 +251,45 @@ test("browser interaction defaults to Automatic and preserves a completed onboar
     assert.equal(createStateStore(file).read().browserInteractionMode, "manual");
     fs.writeFileSync(file, JSON.stringify({ version: 1, browserInteractionMode: "unsafe" }));
     assert.equal(createStateStore(file).read().browserInteractionMode, "automatic");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("unfinalized turn detection settings validate booleans and clamp integer timeouts", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-unfinalized-state-"));
+  const file = path.join(root, "state.json");
+  try {
+    const defaults = createStateStore(file).read();
+    assert.equal(defaults.unfinalizedDetectWebRequest, false);
+    assert.equal(defaults.unfinalizedWebRequestGraceSec, 5);
+    assert.equal(defaults.unfinalizedDetectMcpSilence, false);
+    assert.equal(defaults.unfinalizedMcpSilenceSec, 90);
+    assert.equal(defaults.unfinalizedOsNotification, true);
+
+    fs.writeFileSync(file, JSON.stringify({
+      ...defaults,
+      unfinalizedDetectWebRequest: "yes",
+      unfinalizedWebRequestGraceSec: 0,
+      unfinalizedDetectMcpSilence: 1,
+      unfinalizedMcpSilenceSec: 9999,
+      unfinalizedOsNotification: null,
+    }));
+    const clamped = createStateStore(file).read();
+    assert.equal(clamped.unfinalizedDetectWebRequest, false);
+    assert.equal(clamped.unfinalizedWebRequestGraceSec, 1);
+    assert.equal(clamped.unfinalizedDetectMcpSilence, false);
+    assert.equal(clamped.unfinalizedMcpSilenceSec, 1800);
+    assert.equal(clamped.unfinalizedOsNotification, true);
+
+    fs.writeFileSync(file, JSON.stringify({
+      ...defaults,
+      unfinalizedWebRequestGraceSec: 999,
+      unfinalizedMcpSilenceSec: 2,
+    }));
+    const bounded = createStateStore(file).read();
+    assert.equal(bounded.unfinalizedWebRequestGraceSec, 120);
+    assert.equal(bounded.unfinalizedMcpSilenceSec, 15);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

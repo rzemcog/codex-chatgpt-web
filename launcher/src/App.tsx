@@ -953,13 +953,20 @@ function BrowserSurface({
       setError(messageOf(cause));
     }
   };
+  const dismissUnfinalizedWarning = async (tabId: string) => {
+    try {
+      await api!.dismissUnfinalizedWarning(tabId);
+    } catch (cause) {
+      setError(messageOf(cause));
+    }
+  };
 
   return (
     <section className="browser-surface">
       <div className="browser-tab-strip" title={copy.browserTabLimit}>
         {(browser?.tabs ?? []).map((tab) => (
           <div
-            className={`browser-tab${tab.active ? " is-active" : ""}`}
+            className={`browser-tab${tab.active ? " is-active" : ""}${tab.unfinalizedSuspected ? " is-unfinalized" : ""}`}
             key={tab.id}
             onClick={() => void selectTab(tab.id)}
             role="tab"
@@ -969,6 +976,11 @@ function BrowserSurface({
             <span title={tab.traceId ? `${tab.title} · ${tab.traceId}` : tab.title}>
               {browserTabTitleFromTitle(tab.title, copy)}
             </span>
+            {tab.unfinalizedSuspected ? (
+              <span className="browser-tab-badge" title={copy.manualUnfinalizedTitle}>
+                {copy.manualUnfinalizedBadge}
+              </span>
+            ) : null}
             {tab.loading ? <i className="tab-spinner" /> : <StateDot state={browserTabTone(tab.status)} />}
             {tab.closable ? (
               <button
@@ -1043,11 +1055,13 @@ function BrowserSurface({
         </div>
       ) : null}
       {selectedManualTab
-        && ["awaiting-user", "sent"].includes(selectedManualTab.manualState ?? "") ? (
+        && (["awaiting-user", "sent"].includes(selectedManualTab.manualState ?? "")
+          || (selectedManualTab.manualState === "running" && selectedManualTab.unfinalizedSuspected)) ? (
         <ManualTurnGuide
           copy={copy}
           onCancel={() => void closeTab(selectedManualTab.id)}
           onCopy={() => void copyManualPrompt(selectedManualTab.id)}
+          onDismissUnfinalized={() => void dismissUnfinalizedWarning(selectedManualTab.id)}
           onSent={() => void confirmManualSent(selectedManualTab.id)}
           tab={selectedManualTab}
         />
@@ -1092,12 +1106,14 @@ function ManualTurnGuide({
   copy,
   onCancel,
   onCopy,
+  onDismissUnfinalized,
   onSent,
   tab,
 }: {
   copy: Copy;
   onCancel: () => void;
   onCopy: () => void;
+  onDismissUnfinalized: () => void;
   onSent: () => void;
   tab: BrowserState["tabs"][number];
 }) {
@@ -1108,6 +1124,22 @@ function ManualTurnGuide({
     const timer = window.setInterval(() => setNow(Date.now()), 250);
     return () => window.clearInterval(timer);
   }, [tab.manualDeadlineAt, tab.manualState]);
+  const unfinalized = tab.manualState === "running" && tab.unfinalizedSuspected === true;
+  if (unfinalized) {
+    return (
+      <div className="manual-turn-guide is-unfinalized" role="status">
+        <div>
+          <strong>{copy.manualUnfinalizedTitle}</strong>
+          <p>{copy.manualUnfinalizedBody}</p>
+        </div>
+        <span className="manual-turn-status">{copy.manualUnfinalizedBadge}</span>
+        <div className="manual-turn-actions">
+          <SecondaryButton onClick={onCancel}>{copy.manualPromptCancel}</SecondaryButton>
+          <PrimaryButton onClick={onDismissUnfinalized}>{copy.dismiss}</PrimaryButton>
+        </div>
+      </div>
+    );
+  }
   const deadline = tab.manualDeadlineAt ? Date.parse(tab.manualDeadlineAt) : Number.NaN;
   const seconds = Number.isFinite(deadline) ? Math.max(0, Math.ceil((deadline - now) / 1_000)) : 0;
   const waiting = tab.manualState === "awaiting-user";
@@ -1996,6 +2028,58 @@ function SettingsSurface({
         </NoticeRow>
       ) : null}
 
+      <SectionHeading label={copy.unfinalizedDetection} spaced />
+      <div className="settings-list">
+        <SettingRow body={copy.unfinalizedDetectWebRequestBody} label={copy.unfinalizedDetectWebRequest}>
+          <Switch
+            checked={snapshot.state.unfinalizedDetectWebRequest}
+            onChange={(checked) => void api!.setPreference("unfinalizedDetectWebRequest", checked)
+              .then(updateState)
+              .catch((cause) => setError(messageOf(cause)))}
+          />
+        </SettingRow>
+        <SettingRow body={copy.unfinalizedWebRequestGraceSecBody} label={copy.unfinalizedWebRequestGraceSec}>
+          <NumberPreferenceInput
+            disabled={!snapshot.state.unfinalizedDetectWebRequest}
+            label={copy.unfinalizedWebRequestGraceSec}
+            max={120}
+            min={1}
+            onCommit={(value) => void api!.setPreference("unfinalizedWebRequestGraceSec", value)
+              .then(updateState)
+              .catch((cause) => setError(messageOf(cause)))}
+            value={snapshot.state.unfinalizedWebRequestGraceSec}
+          />
+        </SettingRow>
+        <SettingRow body={copy.unfinalizedDetectMcpSilenceBody} label={copy.unfinalizedDetectMcpSilence}>
+          <Switch
+            checked={snapshot.state.unfinalizedDetectMcpSilence}
+            onChange={(checked) => void api!.setPreference("unfinalizedDetectMcpSilence", checked)
+              .then(updateState)
+              .catch((cause) => setError(messageOf(cause)))}
+          />
+        </SettingRow>
+        <SettingRow body={copy.unfinalizedMcpSilenceSecBody} label={copy.unfinalizedMcpSilenceSec}>
+          <NumberPreferenceInput
+            disabled={!snapshot.state.unfinalizedDetectMcpSilence}
+            label={copy.unfinalizedMcpSilenceSec}
+            max={1800}
+            min={15}
+            onCommit={(value) => void api!.setPreference("unfinalizedMcpSilenceSec", value)
+              .then(updateState)
+              .catch((cause) => setError(messageOf(cause)))}
+            value={snapshot.state.unfinalizedMcpSilenceSec}
+          />
+        </SettingRow>
+        <SettingRow body={copy.unfinalizedOsNotificationBody} label={copy.unfinalizedOsNotification}>
+          <Switch
+            checked={snapshot.state.unfinalizedOsNotification}
+            onChange={(checked) => void api!.setPreference("unfinalizedOsNotification", checked)
+              .then(updateState)
+              .catch((cause) => setError(messageOf(cause)))}
+          />
+        </SettingRow>
+      </div>
+
       <SectionHeading label={copy.diagnostics} spaced />
       <button className="diagnostic-row" disabled={busy} onClick={() => void runDoctor()} type="button">
         <Icon name="activity" />
@@ -2643,6 +2727,56 @@ function LanguageMenu({ copy, language, onChange }: { copy: Copy; language: Lang
         </>
       ) : null}
     </div>
+  );
+}
+
+function NumberPreferenceInput({
+  disabled = false,
+  label,
+  max,
+  min,
+  onCommit,
+  value,
+}: {
+  disabled?: boolean;
+  label: string;
+  max: number;
+  min: number;
+  onCommit: (next: number) => void;
+  value: number;
+}) {
+  const [draft, setDraft] = useState(String(value));
+  useEffect(() => {
+    setDraft(String(value));
+  }, [value]);
+  const commit = () => {
+    const parsed = Number(draft);
+    if (!Number.isFinite(parsed)) {
+      setDraft(String(value));
+      return;
+    }
+    const clamped = Math.min(max, Math.max(min, Math.round(parsed)));
+    setDraft(String(clamped));
+    if (clamped !== value) onCommit(clamped);
+  };
+  return (
+    <input
+      aria-label={label}
+      className="setting-number-input"
+      disabled={disabled}
+      max={max}
+      min={min}
+      onBlur={commit}
+      onChange={(event) => setDraft(event.target.value)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          commit();
+          (event.target as HTMLInputElement).blur();
+        }
+      }}
+      type="number"
+      value={draft}
+    />
   );
 }
 
