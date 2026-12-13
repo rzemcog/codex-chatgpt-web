@@ -4576,3 +4576,126 @@ test("queued manual turns support long-poll pending, cancelManualTurn, and Abort
   assert.deepEqual(clipboardWrites, ["active prompt", "survivor prompt"]);
   for (const tab of fixture.turnTabs.values()) clearTimeout(tab.manualDeadlineTimer);
 });
+
+test("renameTab trims, persists by conversationKey, resets on blank, and exposes customTitle and turnNumber", () => {
+  let savedTitles = { "conv-existing": "  Saved thread name  " };
+  const published = [];
+  const tab = {
+    id: "tab-1",
+    traceId: "trace-1",
+    conversationKey: "conv-1",
+    ordinal: 2,
+    label: "ChatGPT 2",
+    status: "ready",
+    loading: false,
+    turnNumber: 1,
+  };
+  const host = Object.assign(Object.create(BrowserHost.prototype), {
+    selectedTabId: "tab-1",
+    turnTabs: new Map([[tab.id, tab]]),
+    getCustomTabTitles: () => savedTitles,
+    setCustomTabTitles: (next) => { savedTitles = next; },
+    publishState: (snap) => published.push(snap),
+    snapshot() {
+      return {
+        tabs: [...this.turnTabs.values()].map((candidate) => this.tabSnapshot(candidate)),
+      };
+    },
+  });
+
+  assert.equal(host.savedCustomTabTitle("conv-existing"), "Saved thread name");
+  assert.equal(host.savedCustomTabTitle("missing"), undefined);
+  assert.deepEqual(host.tabSnapshot(tab), {
+    id: "tab-1",
+    traceId: "trace-1",
+    title: "ChatGPT 2",
+    turnNumber: 1,
+    status: "ready",
+    loading: false,
+    active: true,
+    closable: true,
+  });
+
+  const renamed = host.renameTab("tab-1", `  ${"A".repeat(120)}  `);
+  assert.equal(tab.customTitle, "A".repeat(100));
+  assert.equal(tab.label, "A".repeat(100));
+  assert.equal(savedTitles["conv-1"], "A".repeat(100));
+  assert.equal(renamed.tabs[0].title, "A".repeat(100));
+  assert.equal(renamed.tabs[0].customTitle, "A".repeat(100));
+  assert.equal(renamed.tabs[0].turnNumber, 1);
+  assert.equal(published.length, 1);
+
+  const reset = host.renameTab("tab-1", "   ");
+  assert.equal(tab.customTitle, undefined);
+  assert.equal(tab.label, "ChatGPT 2");
+  assert.equal(Object.hasOwn(savedTitles, "conv-1"), false);
+  assert.equal(reset.tabs[0].title, "ChatGPT 2");
+  assert.equal(Object.hasOwn(reset.tabs[0], "customTitle"), false);
+
+  assert.throws(() => host.renameTab("missing", "Hello"), /does not exist/);
+  assert.throws(() => host.renameTab("tab-1", 123), /must be a string/);
+});
+
+test("turnNumber increments on retained reuse in beginTurn and beginManualTurn", async () => {
+  const autoTab = {
+    id: "auto-1",
+    surfaceId: "surf-1",
+    traceId: "trace-auto-1",
+    conversationKey: "conv-auto",
+    connectorIdentity: "Codex Native",
+    connectorBound: true,
+    helperPid: process.pid,
+    status: "ready",
+    interactionMode: "automatic",
+    ordinal: 1,
+    label: "ChatGPT 1",
+    turnNumber: 1,
+    view: { webContents: { isDestroyed: () => false, setBackgroundThrottling() {} } },
+  };
+  const manualTab = {
+    id: "manual-1",
+    traceId: "trace-manual-1",
+    conversationKey: "conv-manual",
+    helperPid: process.pid,
+    status: "ready",
+    interactionMode: "manual",
+    ordinal: 2,
+    label: "ChatGPT 2",
+    turnNumber: 1,
+    manualState: "completed",
+    manualSubmitTimeoutMs: MANUAL_SUBMIT_TIMEOUT_MS,
+    manualDeadlineAt: null,
+    prompt: "p1",
+    promptDigest: "d1",
+    manualConversationReused: false,
+  };
+  const host = Object.assign(Object.create(BrowserHost.prototype), {
+    manualOperation: null,
+    selectedTabId: "home",
+    turnTabs: new Map([[autoTab.id, autoTab], [manualTab.id, manualTab]]),
+    userCancelledTurnOwners: new Map(),
+    manualCompletionSignals: new Map(),
+    manualTerminalSignals: new Map(),
+    logger: { info() {} },
+    syncViewVisibility() {},
+    show() {},
+    showWindow() {},
+    publishState() {},
+    writeDescriptor() {},
+    writeManualPrompt() {},
+    armManualTurnDeadline() {},
+    snapshot() { return { tabs: [...this.turnTabs.values()].map((t) => this.tabSnapshot(t)) }; },
+  });
+
+  await host.beginTurn("trace-auto-2", false, process.pid, "conv-auto", "Codex Native");
+  assert.equal(autoTab.turnNumber, 2);
+  // Same-trace retry does not increment turnNumber.
+  await host.beginTurn("trace-auto-2", false, process.pid, "conv-auto", "Codex Native");
+  assert.equal(autoTab.turnNumber, 2);
+
+  host.beginManualTurn("trace-manual-2", process.pid, "p1", "conv-manual", "resume p2");
+  assert.equal(manualTab.turnNumber, 2);
+  // Same-trace retry does not increment turnNumber.
+  host.beginManualTurn("trace-manual-2", process.pid, "p1", "conv-manual", "resume p2");
+  assert.equal(manualTab.turnNumber, 2);
+});

@@ -94,6 +94,7 @@ test("launcher state persists onboarding, language, and autostart atomically", (
       sidebarWidth: 252,
       mcpGuideStep: 0,
       sessionRefreshReminderAt: null,
+      customTabTitles: {},
     });
     store.update({
       language: "zh-CN",
@@ -131,6 +132,7 @@ test("launcher state persists onboarding, language, and autostart atomically", (
       sidebarWidth: 252,
       mcpGuideStep: 0,
       sessionRefreshReminderAt: null,
+      customTabTitles: {},
     });
     if (process.platform !== "win32") assert.equal(fs.statSync(file).mode & 0o077, 0);
     assert.equal(fs.readdirSync(root).some(name => name.includes(".tmp-")), false);
@@ -219,6 +221,7 @@ test("persisted sidebar corruption is repaired without changing the rest of laun
       sidebarWidth: 252,
       mcpGuideStep: 0,
       sessionRefreshReminderAt: null,
+      customTabTitles: {},
     });
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
@@ -338,6 +341,40 @@ test("maxBrowserTabs defaults to 5 and clamps persisted values to 1..12", () => 
       fs.writeFileSync(file, JSON.stringify({ version: 1, maxBrowserTabs: raw }));
       assert.equal(createStateStore(file).read().maxBrowserTabs, expected);
     }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("custom tab titles are trimmed, bounded to 100 chars, and pruned to 200 entries", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-web-gpt-custom-titles-"));
+  const file = path.join(root, "state.json");
+  try {
+    fs.writeFileSync(file, JSON.stringify({
+      version: 1,
+      customTabTitles: ["not-an-object"],
+    }));
+    assert.deepEqual(createStateStore(file).read().customTabTitles, {});
+
+    const many = {};
+    for (let index = 0; index < 205; index += 1) {
+      many[`conv-${index}`] = `  Thread ${index}  `;
+    }
+    many.empty = "   ";
+    many.nonString = 42;
+    many.long = `  ${"x".repeat(120)}  `;
+
+    const store = createStateStore(file);
+    const updated = store.update({ customTabTitles: many });
+    const keys = Object.keys(updated.customTabTitles);
+    assert.equal(keys.length, 200);
+    assert.equal(Object.hasOwn(updated.customTabTitles, "empty"), false);
+    assert.equal(Object.hasOwn(updated.customTabTitles, "nonString"), false);
+    assert.equal(Object.hasOwn(updated.customTabTitles, "conv-0"), false);
+    assert.equal(Object.hasOwn(updated.customTabTitles, "conv-6"), true);
+    assert.equal(updated.customTabTitles["conv-6"], "Thread 6");
+    assert.equal(updated.customTabTitles.long, "x".repeat(100));
+    assert.deepEqual(createStateStore(file).read().customTabTitles, updated.customTabTitles);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
