@@ -492,14 +492,17 @@ async function reconcileLauncherManualMutation(
   timeoutMs: number,
   validAcknowledgement: (body: Record<string, unknown>) => boolean,
   invalidAcknowledgementMessage: string,
+  abortSignal?: AbortSignal,
 ): Promise<{ response: Response; body: Record<string, unknown> }> {
   let ambiguousError: unknown;
   for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (abortSignal?.aborted) throw new DOMException("Manual request aborted", "AbortError");
     try {
-      const result = await launcherManualRequest(descriptor, action, body, timeoutMs);
+      const result = await launcherManualRequest(descriptor, action, body, timeoutMs, abortSignal);
       if (!result.response.ok || validAcknowledgement(result.body)) return result;
       ambiguousError = new LauncherManualTurnFailedError(invalidAcknowledgementMessage);
     } catch (error) {
+      if (abortSignal?.aborted) throw error;
       ambiguousError = error;
     }
   }
@@ -528,24 +531,32 @@ function throwManualControlError(response: Response, body: Record<string, unknow
 export async function startLauncherManualTurn(
   descriptorPath: string,
   activity: LauncherManualTurnStart,
-  timeoutMs = LAUNCHER_MANUAL_TURN_START_TIMEOUT_MS,
+  options: { abortSignal?: AbortSignal; timeoutMs?: number } | number = {},
 ): Promise<LauncherManualTurnLease> {
+  const normalized = typeof options === "number" ? { timeoutMs: options } : options;
+  const timeoutMs = normalized.timeoutMs ?? LAUNCHER_MANUAL_SENT_REQUEST_TIMEOUT_MS;
+  const abortSignal = normalized.abortSignal;
   const descriptor = readLauncherBrowserHostDescriptor(descriptorPath);
-  const { response, body } = await reconcileLauncherManualMutation(
-    descriptor,
-    "start",
-    activity,
-    timeoutMs,
-    isLauncherManualTurnLease,
-    "Launcher returned an invalid manual turn lease",
-  );
-  if (!response.ok) throwManualControlError(response, body);
-  return {
-    tabId: body.tabId as string,
-    reused: body.reused as boolean,
-    deadlineAt: body.deadlineAt as string | null,
-    state: body.state as LauncherManualTurnLease["state"],
-  };
+  for (;;) {
+    if (abortSignal?.aborted) throw new DOMException("Manual start aborted", "AbortError");
+    const { response, body } = await reconcileLauncherManualMutation(
+      descriptor,
+      "start",
+      activity,
+      timeoutMs,
+      candidate => (candidate.ok === true && candidate.status === "pending") || isLauncherManualTurnLease(candidate),
+      "Launcher returned an invalid manual turn lease",
+      abortSignal,
+    );
+    if (response.status === 202 && body.status === "pending") continue;
+    if (!response.ok) throwManualControlError(response, body);
+    return {
+      tabId: body.tabId as string,
+      reused: body.reused as boolean,
+      deadlineAt: body.deadlineAt as string | null,
+      state: body.state as LauncherManualTurnLease["state"],
+    };
+  }
 }
 
 export async function waitForLauncherManualSent(

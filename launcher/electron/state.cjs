@@ -5,6 +5,9 @@ const SIDEBAR_MIN_WIDTH = 240;
 const SIDEBAR_MAX_WIDTH = 420;
 const MANUAL_TIMEOUT_MIN_SEC = 5;
 const MANUAL_TIMEOUT_MAX_SEC = 3600;
+const MIN_BROWSER_TABS = 1;
+const MAX_BROWSER_TABS = 12;
+const DEFAULT_MAX_BROWSER_TABS = 5;
 const SESSION_REFRESH_REMINDER_INTERVAL_MS = 48 * 60 * 60 * 1000;
 
 function clampManualTimeoutSec(value) {
@@ -20,6 +23,7 @@ const DEFAULT_STATE = Object.freeze({
   autoStart: true,
   keepRunningOnClose: true,
   showBrowserDuringTurns: true,
+  maxBrowserTabs: DEFAULT_MAX_BROWSER_TABS,
   autoApproveToolCalls: false,
   browserInteractionMode: "automatic",
   experimentalBiggerContext: false,
@@ -40,6 +44,11 @@ const DEFAULT_STATE = Object.freeze({
   mcpGuideStep: 0,
   sessionRefreshReminderAt: null,
 });
+
+function normalizeMaxBrowserTabs(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return DEFAULT_MAX_BROWSER_TABS;
+  return Math.min(MAX_BROWSER_TABS, Math.max(MIN_BROWSER_TABS, Math.round(value)));
+}
 
 function nextSessionRefreshReminderAt(now = Date.now()) {
   if (!Number.isFinite(now)) throw new Error("Session refresh reminder time must be finite");
@@ -102,6 +111,7 @@ function readState(filePath) {
     if (!Number.isInteger(state.mcpGuideStep) || state.mcpGuideStep < 0 || state.mcpGuideStep > 2) {
       state.mcpGuideStep = DEFAULT_STATE.mcpGuideStep;
     }
+    state.maxBrowserTabs = normalizeMaxBrowserTabs(state.maxBrowserTabs);
     if (state.sessionRefreshReminderAt !== null
       && (typeof state.sessionRefreshReminderAt !== "string"
         || !Number.isFinite(Date.parse(state.sessionRefreshReminderAt)))) {
@@ -152,13 +162,17 @@ function createStateStore(filePath) {
 }
 
 module.exports = {
+  DEFAULT_MAX_BROWSER_TABS,
   MANUAL_TIMEOUT_MAX_SEC,
   MANUAL_TIMEOUT_MIN_SEC,
+  MAX_BROWSER_TABS,
+  MIN_BROWSER_TABS,
   SESSION_REFRESH_REMINDER_INTERVAL_MS,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
   clampManualTimeoutSec,
   createStateStore,
   nextSessionRefreshReminderAt,
+  normalizeMaxBrowserTabs,
   validateSidebarState,
 };

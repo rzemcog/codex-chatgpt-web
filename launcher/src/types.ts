@@ -15,6 +15,7 @@ export interface LauncherState {
   autoStart: boolean;
   keepRunningOnClose: boolean;
   showBrowserDuringTurns: boolean;
+  maxBrowserTabs: number;
   autoApproveToolCalls: boolean;
   browserInteractionMode: BrowserInteractionMode;
   experimentalBiggerContext: boolean;
@@ -205,7 +206,7 @@ export interface LauncherApi {
     value: boolean,
   ): Promise<LauncherState>;
   setPreference(
-    key: "manualSubmitTimeoutSec" | "manualCompactionSubmitTimeoutSec",
+    key: "manualSubmitTimeoutSec" | "manualCompactionSubmitTimeoutSec" | "maxBrowserTabs",
     value: number,
   ): Promise<LauncherState>;
   setSidebarState(state: { open: boolean; width: number }): Promise<LauncherState>;

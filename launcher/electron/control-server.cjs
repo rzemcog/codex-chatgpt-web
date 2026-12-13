@@ -209,14 +209,39 @@ class BrowserControlServer {
           if (body.compaction !== undefined && body.compaction !== true) {
             throw new Error("manual compaction flag is invalid");
           }
-          const lease = host.beginManualTurn(
-            body.traceId,
-            body.helperPid,
-            body.prompt,
-            body.conversationKey,
-            body.resumePrompt,
-            body.compaction === true,
-          );
+          const acquisition = new AbortController();
+          const onClose = () => {
+            if (!response.writableFinished) acquisition.abort(new Error("Manual turn start caller disconnected"));
+          };
+          response.once("close", onClose);
+          let lease;
+          try {
+            if (response.destroyed) onClose();
+            lease = typeof host.waitManualTurnStart === "function"
+              ? await host.waitManualTurnStart(
+                  body.traceId,
+                  body.helperPid,
+                  body.prompt,
+                  body.conversationKey,
+                  body.resumePrompt,
+                  body.compaction === true,
+                  { signal: acquisition.signal, observerTimeoutMs: MANUAL_SENT_OBSERVER_TIMEOUT_MS },
+                )
+              : host.beginManualTurn(
+                  body.traceId,
+                  body.helperPid,
+                  body.prompt,
+                  body.conversationKey,
+                  body.resumePrompt,
+                  body.compaction === true,
+                );
+          } finally {
+            response.off("close", onClose);
+          }
+          if (lease?.status === "pending") {
+            writeJson(response, 202, { ok: true, status: "pending" });
+            return;
+          }
           this.logger.info("browser.manual_control_started", {
             traceId: body.traceId,
             reused: lease.reused,

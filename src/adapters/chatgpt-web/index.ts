@@ -129,7 +129,11 @@ function cancellableBrowserTurn(
 }
 
 export interface ChatGptZeroRiskManualControl {
-  start(descriptorPath: string, activity: LauncherManualTurnStart): Promise<unknown>;
+  start(
+    descriptorPath: string,
+    activity: LauncherManualTurnStart,
+    options?: { abortSignal?: AbortSignal; timeoutMs?: number },
+  ): Promise<unknown>;
   waitSent(
     descriptorPath: string,
     owner: LauncherManualTurnOwner,
@@ -618,6 +622,8 @@ export function createChatGptWebAdapter(
             ...(resumeCompiled ? { resumePrompt: resumeCompiled.text } : {}),
             ...(conversationKey ? { conversationKey } : {}),
             ...(parsed._compactionRequest ? { compaction: true as const } : {}),
+          }, {
+            abortSignal: browserAbort.signal,
           });
           launcherStarted = true;
           await zeroRiskManualControl.waitSent(retainedLauncherDescriptor, owner, {

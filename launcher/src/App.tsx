@@ -1956,6 +1956,21 @@ function SettingsSurface({
               .catch((cause) => setError(messageOf(cause)))}
           />
         </SettingRow>
+        <SettingRow body={copy.maxBrowserTabsBody} label={copy.maxBrowserTabs}>
+          <select
+            aria-label={copy.maxBrowserTabs}
+            className="language-menu-trigger"
+            disabled={busy}
+            onChange={(event) => void api!.setPreference("maxBrowserTabs", Number(event.target.value))
+              .then(updateState)
+              .catch((cause) => setError(messageOf(cause)))}
+            value={snapshot.state.maxBrowserTabs}
+          >
+            {Array.from({ length: 12 }, (_unused, index) => index + 1).map((count) => (
+              <option key={count} value={count}>{count}</option>
+            ))}
+          </select>
+        </SettingRow>
         <SettingRow
           body={snapshot.state.browserInteractionMode === "manual"
             ? copy.manualBiggerContextUnavailable

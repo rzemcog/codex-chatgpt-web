@@ -32,7 +32,9 @@ const CHATGPT_ORIGIN = "https://chatgpt.com";
 const IDLE_BROWSER_URL = "data:text/html;charset=utf-8,%3C!doctype%20html%3E%3Chtml%3E%3Chead%3E%3Cmeta%20charset%3D%22utf-8%22%3E%3Ctitle%3ECodex%20Web%20GPT%3C%2Ftitle%3E%3C%2Fhead%3E%3Cbody%3E%3C%2Fbody%3E%3C%2Fhtml%3E#codex-web-gpt-browser-host";
 const PRIMARY_VIEW_BOOTSTRAP_TIMEOUT_MS = 10_000;
 const MAX_BROWSER_VIEW_DIMENSION = 16_384;
-const MAX_BROWSER_TABS = 5;
+const DEFAULT_MAX_BROWSER_TABS = 5;
+const MAX_BROWSER_TABS_LIMIT = 12;
+const MIN_BROWSER_TABS_LIMIT = 1;
 const MAX_CANCELLED_TURN_TRACES = 256;
 const MANUAL_SUBMIT_TIMEOUT_MS = 60_000;
 const MANUAL_COMPACTION_SUBMIT_TIMEOUT_MS = 120_000;
@@ -344,6 +346,7 @@ class BrowserHost {
     getManualCompactionSubmitTimerEnabled = () => true,
     getManualCompactionSubmitTimeoutSec = () => 120,
     getAutoCopyManualPrompt = () => true,
+    getMaxBrowserTabs = () => DEFAULT_MAX_BROWSER_TABS,
   }) {
     if (typeof getConnectorName !== "function") {
       throw new Error("Browser host connector-name resolver is unavailable");
@@ -379,12 +382,14 @@ class BrowserHost {
     this.getManualCompactionSubmitTimerEnabled = getManualCompactionSubmitTimerEnabled;
     this.getManualCompactionSubmitTimeoutSec = getManualCompactionSubmitTimeoutSec;
     this.getAutoCopyManualPrompt = getAutoCopyManualPrompt;
+    this.getMaxBrowserTabs = getMaxBrowserTabs;
     this.runBrowserHelperOperation = runBrowserHelperOperation;
     this.verifyConnectorWithBrowserHelper = verifyConnectorWithBrowserHelper;
     this.surfaceId = randomBytes(24).toString("base64url");
     this.visible = false;
     this.surfaceActive = true;
     this.turnTabs = new Map();
+    this.manualTurnQueue = [];
     this.closedTurnOwners = new Map();
     this.userCancelledTurnOwners = new Map();
     this.manualTerminalSignals = new Map();
@@ -587,17 +592,21 @@ class BrowserHost {
 
   async createTurnTab(traceId, helperPid, conversationKey, connectorIdentity, signal) {
     signal?.throwIfAborted();
-    if (this.turnTabs.size >= MAX_BROWSER_TABS
-      && !BrowserHost.prototype.evictOldestReclaimableTurnTab.call(this)) {
-      throw new Error(
-        `ChatGPT Web already has ${MAX_BROWSER_TABS} browser tabs; close one before starting another turn to avoid excessive parallel traffic on the ChatGPT account`,
+    const maxTabs = typeof this.maxBrowserTabs === "function" ? this.maxBrowserTabs() : DEFAULT_MAX_BROWSER_TABS;
+    while (this.turnTabs.size >= maxTabs
+      && BrowserHost.prototype.evictOldestReclaimableTurnTab.call(this)) {
+      // Reclaim oldest terminal or retained tabs until within maxTabs or none remain.
+    }
+    if (this.turnTabs.size >= maxTabs) {
+      const error = new Error(
+        `ChatGPT Web already has ${maxTabs} browser tabs; close one before starting another turn to avoid excessive parallel traffic on the ChatGPT account`,
       );
+      error.code = "browser_tabs_full";
+      throw error;
     }
     const id = randomBytes(12).toString("base64url");
     const surfaceId = randomBytes(24).toString("base64url");
-    const ordinal = Array.from({ length: MAX_BROWSER_TABS }, (_unused, index) => index + 1)
-      .find(candidate => ![...this.turnTabs.values()].some(tab => tab.ordinal === candidate));
-    if (!ordinal) throw new Error("ChatGPT Web browser tab allocation is inconsistent");
+    const ordinal = BrowserHost.prototype.allocateTurnTabOrdinal.call(this, maxTabs);
     const view = new WebContentsView({
       webPreferences: {
         partition: this.partition,
@@ -676,16 +685,20 @@ class BrowserHost {
   }
 
   createManualTurnTab(traceId, helperPid, conversationKey, prompt, manualSubmitTimeoutMs) {
-    if (this.turnTabs.size >= MAX_BROWSER_TABS
-      && !BrowserHost.prototype.evictOldestReclaimableTurnTab.call(this)) {
-      throw new Error(
-        `ChatGPT Web already has ${MAX_BROWSER_TABS} browser tabs; close one before starting another turn to avoid excessive parallel traffic on the ChatGPT account`,
+    const maxTabs = typeof this.maxBrowserTabs === "function" ? this.maxBrowserTabs() : DEFAULT_MAX_BROWSER_TABS;
+    while (this.turnTabs.size >= maxTabs
+      && BrowserHost.prototype.evictOldestReclaimableTurnTab.call(this)) {
+      // Reclaim oldest terminal or retained tabs until within maxTabs or none remain.
+    }
+    if (this.turnTabs.size >= maxTabs) {
+      const error = new Error(
+        `ChatGPT Web already has ${maxTabs} browser tabs; close one before starting another turn to avoid excessive parallel traffic on the ChatGPT account`,
       );
+      error.code = "browser_tabs_full";
+      throw error;
     }
     const id = randomBytes(12).toString("base64url");
-    const ordinal = Array.from({ length: MAX_BROWSER_TABS }, (_unused, index) => index + 1)
-      .find(candidate => ![...this.turnTabs.values()].some(tab => tab.ordinal === candidate));
-    if (!ordinal) throw new Error("ChatGPT Web browser tab allocation is inconsistent");
+    const ordinal = BrowserHost.prototype.allocateTurnTabOrdinal.call(this, maxTabs);
     const view = new WebContentsView({
       webPreferences: {
         partition: this.partition,
@@ -1527,8 +1540,22 @@ class BrowserHost {
             ...[...this.turnTabs.values()].map((tab) => this.tabSnapshot(tab)),
           ]
         : [homeTab],
-      maxTabs: MAX_BROWSER_TABS,
+      maxTabs: typeof this.maxBrowserTabs === "function" ? this.maxBrowserTabs() : DEFAULT_MAX_BROWSER_TABS,
     };
+  }
+
+  maxBrowserTabs() {
+    const raw = typeof this.getMaxBrowserTabs === "function" ? this.getMaxBrowserTabs() : DEFAULT_MAX_BROWSER_TABS;
+    if (typeof raw !== "number" || !Number.isFinite(raw)) return DEFAULT_MAX_BROWSER_TABS;
+    return Math.min(MAX_BROWSER_TABS_LIMIT, Math.max(MIN_BROWSER_TABS_LIMIT, Math.round(raw)));
+  }
+
+  allocateTurnTabOrdinal(maxTabs) {
+    const limit = Math.max(maxTabs, this.turnTabs.size + 1);
+    const ordinal = Array.from({ length: limit }, (_unused, index) => index + 1)
+      .find(candidate => ![...this.turnTabs.values()].some(tab => tab.ordinal === candidate));
+    if (!ordinal) throw new Error("ChatGPT Web browser tab allocation is inconsistent");
+    return ordinal;
   }
 
   setState(patch) {
@@ -1698,6 +1725,23 @@ class BrowserHost {
       });
       cancellations.push(tab.expiryCancellation);
     }
+    const queue = this.ensureManualTurnQueue();
+    for (let index = queue.length - 1; index >= 0; index -= 1) {
+      const entry = queue[index];
+      if (!processRunning(entry.helperPid)) {
+        const reject = entry.reject;
+        this.removeManualTurnQueueEntry(entry);
+        this.rememberManualTerminal(entry.traceId, entry.helperPid, "failed");
+        if (reject) {
+          const error = new Error(
+            `Zero Risk turn ${entry.traceId} lost its original runtime owner and cannot be resumed; start a new Codex turn`,
+          );
+          error.code = "manual_turn_owner_lost";
+          reject(error);
+        }
+      }
+    }
+    this.drainManualTurnQueue();
     return Promise.all(cancellations);
   }
 
@@ -1817,6 +1861,15 @@ class BrowserHost {
       && browserViewVisible(this.visible, this.surfaceActive, this.boundsReady);
     const selected = this.selectedTurnTab();
     this.presentPrimaryView(visible && !this.authView && !selected);
+    for (const entry of [...this.ensureManualTurnQueue()]) {
+      const reject = entry.reject;
+      this.removeManualTurnQueueEntry(entry);
+      if (reject) {
+        const error = new Error("Browser host destroyed");
+        error.code = "turn_cancelled";
+        reject(error);
+      }
+    }
     for (const tab of this.turnTabs.values()) {
       const tabVisible = visible && !this.authView && selected?.id === tab.id;
       this.presentTurnView(tab, tabVisible);
@@ -1875,6 +1928,7 @@ class BrowserHost {
     this.syncViewVisibility();
     this.publishState?.(this.snapshot());
     this.writeDescriptor();
+    this.drainManualTurnQueue();
   }
 
   rememberUserCancelledTurn(traceId, helperPid) {
@@ -2234,6 +2288,170 @@ class BrowserHost {
     this.clipboard.writeText(prompt);
   }
 
+  ensureManualTurnQueue() {
+    if (!Array.isArray(this.manualTurnQueue)) this.manualTurnQueue = [];
+    return this.manualTurnQueue;
+  }
+
+  removeManualTurnQueueEntry(entry) {
+    const queue = this.ensureManualTurnQueue();
+    const index = queue.indexOf(entry);
+    if (index !== -1) queue.splice(index, 1);
+    if (entry.timer) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
+    }
+    if (entry.signal && entry.onAbort) {
+      entry.signal.removeEventListener("abort", entry.onAbort);
+      entry.onAbort = null;
+    }
+    entry.resolve = null;
+    entry.reject = null;
+    entry.signal = null;
+  }
+
+  drainManualTurnQueue() {
+    const queue = this.ensureManualTurnQueue();
+    const now = Date.now();
+    for (let index = queue.length - 1; index >= 0; index -= 1) {
+      const entry = queue[index];
+      if (!entry.resolve && entry.pendingReconnectUntil && now > entry.pendingReconnectUntil) {
+        this.removeManualTurnQueueEntry(entry);
+      }
+    }
+    while (queue.length > 0) {
+      const entry = queue[0];
+      if (!entry.resolve) break;
+      const { resolve, reject } = entry;
+      try {
+        const lease = this.beginManualTurn(
+          entry.traceId,
+          entry.helperPid,
+          entry.prompt,
+          entry.conversationKey,
+          entry.resumePrompt,
+          entry.compaction,
+        );
+        this.removeManualTurnQueueEntry(entry);
+        resolve(lease);
+      } catch (error) {
+        if (error?.code === "browser_tabs_full") break;
+        this.removeManualTurnQueueEntry(entry);
+        reject(error);
+      }
+    }
+  }
+
+  async waitManualTurnStart(
+    traceId,
+    helperPid,
+    prompt,
+    conversationKey,
+    resumePrompt,
+    compaction = false,
+    options = {},
+  ) {
+    const { signal, observerTimeoutMs = 35_000 } = options;
+    signal?.throwIfAborted();
+    const queue = this.ensureManualTurnQueue();
+    const existingEntry = queue.find(entry => entry.traceId === traceId);
+    if (existingEntry) {
+      if (existingEntry.helperPid !== helperPid) {
+        if (processRunning(existingEntry.helperPid)) {
+          throw new Error(`Zero Risk turn ${traceId} is owned by another process`);
+        }
+        const prevReject = existingEntry.reject;
+        this.removeManualTurnQueueEntry(existingEntry);
+        this.rememberManualTerminal(traceId, helperPid, "failed");
+        const error = new Error(
+          `Zero Risk turn ${traceId} lost its original runtime owner and cannot be resumed; start a new Codex turn`,
+        );
+        error.code = "manual_turn_owner_lost";
+        if (prevReject) prevReject(error);
+        throw error;
+      }
+      if (existingEntry.compaction !== compaction) {
+        throw new Error(`Zero Risk turn ${traceId} was retried with a different compaction mode`);
+      }
+      if (existingEntry.prompt !== prompt || existingEntry.resumePrompt !== resumePrompt) {
+        throw new Error(`Zero Risk turn ${traceId} was retried with a different prompt`);
+      }
+      existingEntry.pendingReconnectUntil = null;
+      if (existingEntry.timer) {
+        clearTimeout(existingEntry.timer);
+        existingEntry.timer = null;
+      }
+      if (existingEntry.signal && existingEntry.onAbort) {
+        existingEntry.signal.removeEventListener("abort", existingEntry.onAbort);
+        existingEntry.onAbort = null;
+      }
+      if (queue[0] === existingEntry) {
+        try {
+          const lease = this.beginManualTurn(traceId, helperPid, prompt, conversationKey, resumePrompt, compaction);
+          this.removeManualTurnQueueEntry(existingEntry);
+          return lease;
+        } catch (error) {
+          if (error?.code !== "browser_tabs_full") {
+            this.removeManualTurnQueueEntry(existingEntry);
+            throw error;
+          }
+        }
+      }
+    } else {
+      try {
+        return this.beginManualTurn(traceId, helperPid, prompt, conversationKey, resumePrompt, compaction);
+      } catch (error) {
+        if (error?.code !== "browser_tabs_full") throw error;
+      }
+    }
+    signal?.throwIfAborted();
+    return await new Promise((resolve, reject) => {
+      const entry = existingEntry || {
+        traceId,
+        helperPid,
+        prompt,
+        conversationKey,
+        resumePrompt,
+        compaction,
+        resolve: null,
+        reject: null,
+        signal: null,
+        onAbort: null,
+        timer: null,
+        pendingReconnectUntil: null,
+      };
+      if (!existingEntry) queue.push(entry);
+      entry.resolve = resolve;
+      entry.reject = reject;
+      entry.signal = signal || null;
+      if (Number.isFinite(observerTimeoutMs) && observerTimeoutMs > 0) {
+        entry.timer = setTimeout(() => {
+          if (entry.resolve !== resolve) return;
+          entry.timer = null;
+          if (entry.signal && entry.onAbort) {
+            entry.signal.removeEventListener("abort", entry.onAbort);
+            entry.onAbort = null;
+          }
+          entry.resolve = null;
+          entry.reject = null;
+          entry.signal = null;
+          entry.pendingReconnectUntil = Date.now() + 5_000;
+          resolve({ status: "pending" });
+        }, observerTimeoutMs);
+        entry.timer.unref?.();
+      }
+      if (signal) {
+        entry.onAbort = () => {
+          if (entry.resolve !== resolve) return;
+          this.removeManualTurnQueueEntry(entry);
+          reject(signal.reason instanceof Error ? signal.reason : new DOMException("Manual turn start aborted", "AbortError"));
+          this.drainManualTurnQueue();
+        };
+        signal.addEventListener("abort", entry.onAbort, { once: true });
+      }
+    });
+  }
+
   beginManualTurn(traceId, helperPid, prompt, conversationKey, resumePrompt, compaction = false) {
     if (this.manualOperation) {
       throw new Error(`ChatGPT browser is busy with ${this.manualOperation}`);
@@ -2525,6 +2743,7 @@ class BrowserHost {
       this.rememberManualCompletion(traceId, helperPid);
       this.logger.info("browser.manual_turn_completed", { tabId: tab.id, traceId, status: "completed", retained: true });
       this.publishState?.(this.snapshot());
+      this.drainManualTurnQueue();
       return { cancelledByUser: false };
     }
     const cancelledByUser = this.manualTerminalSignals.get(traceId)?.status === "cancelled";
@@ -2548,6 +2767,23 @@ class BrowserHost {
   }
 
   cancelManualTurn(traceId, helperPid) {
+    const queue = this.ensureManualTurnQueue();
+    const queued = queue.find(entry => entry.traceId === traceId);
+    if (queued) {
+      if (queued.helperPid !== helperPid) {
+        throw new Error(`Zero Risk turn ownership mismatch: no browser tab owns ${traceId}`);
+      }
+      const reject = queued.reject;
+      this.removeManualTurnQueueEntry(queued);
+      this.rememberManualTerminal(traceId, helperPid, "cancelled");
+      if (reject) {
+        const error = new Error(`Zero Risk turn ${traceId} is already cancelled`);
+        error.code = "turn_cancelled";
+        reject(error);
+      }
+      this.drainManualTurnQueue();
+      return { cancelledByUser: true };
+    }
     const tab = [...this.turnTabs.values()].find(candidate => candidate.traceId === traceId);
     if (!tab || tab.interactionMode !== "manual" || tab.helperPid !== helperPid) {
       throw new Error(`Zero Risk turn ownership mismatch: no browser tab owns ${traceId}`);
@@ -2707,6 +2943,7 @@ class BrowserHost {
       this.logger.info("browser.tab_retained", { tabId: tab.id, traceId });
       this.publishState?.(this.snapshot());
       this.writeDescriptor();
+      this.drainManualTurnQueue();
       return { cancelledByUser };
     }
     if (status === "failed" && tab.interactionMode === "automatic" && tab.bootstrapReady === true
@@ -2719,6 +2956,7 @@ class BrowserHost {
       this.logger.info("browser.failed_tab_preserved", { tabId: tab.id, traceId });
       this.publishState?.(this.snapshot());
       this.writeDescriptor();
+      this.drainManualTurnQueue();
       return { cancelledByUser };
     }
     // A browser tab represents an active Codex turn, not durable task history. The result already
@@ -3376,6 +3614,15 @@ class BrowserHost {
     if (this.powerSaveBlockerId !== null && powerSaveBlocker && typeof powerSaveBlocker.stop === "function") {
       powerSaveBlocker.stop(this.powerSaveBlockerId);
       this.powerSaveBlockerId = null;
+    }
+    for (const entry of [...this.ensureManualTurnQueue()]) {
+      const reject = entry.reject;
+      this.removeManualTurnQueueEntry(entry);
+      if (reject) {
+        const error = new Error("Browser host destroyed");
+        error.code = "turn_cancelled";
+        reject(error);
+      }
     }
     for (const tab of this.turnTabs.values()) {
       if (tab.interactionMode === "manual") {
