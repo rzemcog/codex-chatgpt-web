@@ -42,10 +42,11 @@ import { forwardNativeCodexRequest, type NativeFetch, type NativeImageEndpoint }
 import { fetchNativeCodex } from "./native-network";
 import {
   buildCompactV1Output,
-  COMPACT_PROMPT,
   decodeCompactionSummary,
   extractCompactUserMessages,
+  resolveCompactPrompt,
 } from "./responses/compaction";
+import { getDefaultPromptProfileId, resolvePromptProfile } from "./adapters/chatgpt-web/prompt-profiles";
 import { parseRequest } from "./responses/parser";
 import { expandPreviousResponseInput, flushResponseState, rememberResponseState } from "./responses/state";
 import { namespacedToolName, type AdapterEvent, type CodexParsedRequest } from "./types";
@@ -369,6 +370,8 @@ export function routeChatGptWebRequest(parsed: CodexParsedRequest, config: AppCo
   const route = requireChatGptWebModelRoute(parsed.modelId, config, parsed.options.reasoning);
   if (route.interactionMode === "automatic" && route.modelFamily) parsed._chatgptModelFamily = route.modelFamily;
   else delete parsed._chatgptModelFamily;
+  if (route.interactionMode === "manual" && route.promptProfileId) parsed._promptProfileId = route.promptProfileId;
+  else delete parsed._promptProfileId;
   parsed.modelId = route.backendModel;
   // Zero Risk preserves a distinct backend identity. Its immutable Codex effort is only a
   // protocol/catalog value; the manual adapter must never reinterpret it as a ChatGPT selection.
@@ -742,7 +745,12 @@ export async function responseRequest(
     delete parsed.context.tools;
     delete parsed.options.toolChoice;
     delete parsed.options.parallelToolCalls;
-    parsed.context.messages.push({ role: "user", content: COMPACT_PROMPT, timestamp: Date.now() });
+    const activeProfile = resolvePromptProfile(parsed._promptProfileId ?? getDefaultPromptProfileId());
+    parsed.context.messages.push({
+      role: "user",
+      content: resolveCompactPrompt(activeProfile.compactPrompt),
+      timestamp: Date.now(),
+    });
   }
 
   const provider = providerConfig(executionConfig);

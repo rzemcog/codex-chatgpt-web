@@ -49,6 +49,10 @@ Include:
 
 Be concise, structured, and focused on helping the next LLM seamlessly continue the work.`;
 
+export function resolveCompactPrompt(override?: string): string {
+  return typeof override === "string" && override.trim().length > 0 ? override : COMPACT_PROMPT;
+}
+
 /** Mirrors codex-rs core/templates/compact/summary_prefix.md (framing for a replayed summary). */
 export const SUMMARY_PREFIX = "Another language model started to solve this problem and produced a summary of its thinking process. You also have access to the state of the tools that were used by that language model. Use this to build on the work that has already been done and avoid duplicating work. Here is the summary produced by the other language model, use the information in this summary to assist with your own analysis:";
 

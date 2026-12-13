@@ -8,6 +8,7 @@ import type { ChatGptTurnEnvironment } from "./environment";
 import { CODEX_COMPACTION_CONTROL_WIRE_NAME } from "./native-compaction-control";
 import { callTurnBroker, TurnBrokerTimeoutError, type BrokerRetirementDiagnostics, type BrokerToolResult } from "./turn-broker";
 import { observeMcpToolCalls } from "./mcp-observation";
+import { resolveActiveMcpInstructions } from "./prompt-profiles";
 
 interface ClaimedTurn {
   bindingId: string;
@@ -486,11 +487,13 @@ function execCommandGatewayProgram(
 export async function runChatGptMcpServer(options: {
   brokerSocketPath: string;
   contract?: ChatGptMcpContract;
+  instructions?: string;
 }): Promise<void> {
   const contract = options.contract ?? "native";
+  const instructions = options.instructions?.trim() || resolveActiveMcpInstructions() || ZERO_RISK_MCP_INSTRUCTIONS;
   const server = new McpServer(
     { name: contract === "safe" ? "codex-safe" : "codex-native", version: VERSION },
-    contract === "safe" ? { instructions: ZERO_RISK_MCP_INSTRUCTIONS } : undefined,
+    contract === "safe" ? { instructions } : undefined,
   );
 
   const claimTurn = async (

@@ -1,4 +1,12 @@
+import {
+  listExposedModelPromptProfiles,
+  PROMPT_PROFILE_ID_PATTERN,
+  resolvePromptProfile,
+  type PromptProfile,
+} from "./adapters/chatgpt-web/prompt-profiles";
+
 export const CHATGPT_WEB_MODEL_PREFIX = "chatgpt-web/";
+export const CHATGPT_WEB_ZERO_RISK_PROFILE_PREFIX = "chatgpt-web/zero-risk/";
 /** Shared automatic transport profile; exact browser version is carried by modelFamily. */
 export const CHATGPT_WEB_BACKEND_MODEL = "gpt-5.6-sol";
 /** Internal Luna transport identity; the Free UI does not expose a selectable model version. */
@@ -338,6 +346,25 @@ export interface ChatGptWebZeroRiskModelRoute extends ChatGptWebModelRouteBase {
   backendModel: ChatGptWebZeroRiskBackendModel;
   /** Technical protocol value only; Zero Risk must not use it to choose the ChatGPT model. */
   adapterEffort: "low";
+  /** Optional prompt profile id for `chatgpt-web/zero-risk/<profile-id>` routes. */
+  promptProfileId?: string;
+}
+
+function buildZeroRiskProfileRoute(
+  profile: PromptProfile,
+  slugOverride?: string,
+): ChatGptWebZeroRiskModelRoute {
+  return {
+    slug: slugOverride ?? `${CHATGPT_WEB_ZERO_RISK_PROFILE_PREFIX}${profile.id}`,
+    displayName: `ChatGPT Web — Zero Risk (${profile.name})`,
+    description: `Zero Risk with the ${profile.name} prompt profile (base: ${profile.baseProfile}).`,
+    interactionMode: "manual",
+    backendModel: CHATGPT_WEB_ZERO_RISK_BACKEND_MODEL,
+    codexEffort: "low",
+    adapterEffort: "low",
+    requiresPro: false,
+    promptProfileId: profile.id,
+  };
 }
 
 export type ChatGptWebModelRoute = ChatGptWebAutomaticModelRoute | ChatGptWebZeroRiskModelRoute;
@@ -604,9 +631,12 @@ export function availableChatGptWebModelRoutes(
     if (capabilities.experimentalBiggerContext) {
       throw new Error("Zero Risk does not support Bigger Context");
     }
-    return capabilities.zeroRiskProEnabled
+    const base = capabilities.zeroRiskProEnabled
       ? [CHATGPT_WEB_ZERO_RISK_MODEL_ROUTE, CHATGPT_WEB_ZERO_RISK_PRO_MODEL_ROUTE]
       : [CHATGPT_WEB_ZERO_RISK_MODEL_ROUTE];
+    const profileRoutes = listExposedModelPromptProfiles()
+      .map(profile => buildZeroRiskProfileRoute(profile));
+    return [...base, ...profileRoutes];
   }
   if (!capabilities.solAvailable) return includeLegacy
     ? [...CHATGPT_WEB_LUNA_MODEL_ROUTES, CHATGPT_WEB_LEGACY_LUNA_MODEL_ROUTE, CHATGPT_WEB_LUNA_THINK_MODEL_ROUTE]
@@ -634,6 +664,17 @@ export function requireChatGptWebModelRoute(
 ): ChatGptWebModelRoute {
   if (capabilities.browserInteractionMode === "manual" && capabilities.experimentalBiggerContext) {
     throw new Error("Zero Risk does not support Bigger Context");
+  }
+  if (modelId.startsWith(CHATGPT_WEB_ZERO_RISK_PROFILE_PREFIX)) {
+    const profileId = modelId.slice(CHATGPT_WEB_ZERO_RISK_PROFILE_PREFIX.length);
+    if (!PROMPT_PROFILE_ID_PATTERN.test(profileId)) {
+      throw new Error(`ChatGPT web model is not enabled: ${modelId}`);
+    }
+    if (capabilities.browserInteractionMode !== "manual") {
+      throw new Error(`${modelId} is only available while Zero Risk is enabled`);
+    }
+    const resolved = resolvePromptProfile(profileId);
+    return buildZeroRiskProfileRoute(resolved, modelId);
   }
   const route = routesBySlug.get(modelId);
   if (!route) throw new Error(`ChatGPT web model is not enabled: ${modelId}`);

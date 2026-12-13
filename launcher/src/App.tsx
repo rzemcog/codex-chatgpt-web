@@ -22,6 +22,7 @@ import { describeTurnActivity } from "./turn-activity";
 import type {
   BrowserInteractionMode,
   BrowserState,
+  BuiltInPromptProfileId,
   DoctorReport,
   Language,
   LauncherSnapshot,
@@ -31,6 +32,8 @@ import type {
   ManualAlertSoundPreset,
   ManualAlertState,
   OperationState,
+  PromptProfile,
+  PromptProfilesSnapshot,
   Surface,
 } from "./types";
 
@@ -693,7 +696,7 @@ function LauncherShell({
           <div className="tool-approval-notice" key={tab.id} role="status">
             <Icon name="alert" />
             <div>
-              <strong>{copy.toolApprovalNeeded} · {browserTabTitleFromTitle(tab.title, copy)}</strong>
+              <strong>{copy.toolApprovalNeeded} В· {browserTabTitleFromTitle(tab.title, copy)}</strong>
               <p>{copy.toolApprovalPendingBody}</p>
             </div>
             <SecondaryButton onClick={() => {
@@ -1039,7 +1042,7 @@ function BrowserSurface({
         {(browser?.tabs ?? []).map((tab) => {
           const displayTitle = tab.customTitle ?? browserTabTitleFromTitle(tab.title, copy);
           const turnLabel = tab.turnNumber ? copy.tabTurn.replace("{n}", String(tab.turnNumber)) : null;
-          const tabTooltip = [displayTitle, turnLabel, tab.traceId].filter(Boolean).join(" · ");
+          const tabTooltip = [displayTitle, turnLabel, tab.traceId].filter(Boolean).join(" В· ");
           const editing = editingTabId === tab.id;
           return (
             <div
@@ -1279,7 +1282,7 @@ function ManualTurnGuide({
           {[
             tab.turnNumber ? copy.tabTurn.replace("{n}", String(tab.turnNumber)) : "",
             status,
-          ].filter(Boolean).join(" · ")}
+          ].filter(Boolean).join(" В· ")}
         </span>
       ) : null}
       <div className="manual-turn-actions">
@@ -1410,6 +1413,15 @@ function SetupSurface({
           {copy.restartCodex}
         </NoticeRow>
       ) : null}
+
+      <PromptProfilesSection
+        busy={busy}
+        copy={copy}
+        filePathHint={`${snapshot.profilePaths.coreHome}/prompt-profiles.json`}
+        setBusy={setBusy}
+        setError={setError}
+        updateState={updateState}
+      />
 
       <SectionHeading label="MCP" meta={manualInteraction ? copy.required : copy.optional} spaced />
       <button
@@ -1623,7 +1635,7 @@ function McpSurface({
                       autoCapitalize="none"
                       autoCorrect="off"
                       onChange={(event) => setTunnelId(event.target.value)}
-                      placeholder="tunnel_…"
+                      placeholder="tunnel_вЂ¦"
                       spellCheck={false}
                       value={tunnelId}
                     />
@@ -1633,7 +1645,7 @@ function McpSurface({
                       autoCapitalize="none"
                       autoCorrect="off"
                       onChange={(event) => setRuntimeKey(event.target.value)}
-                      placeholder="sk-…"
+                      placeholder="sk-вЂ¦"
                       spellCheck={false}
                       type="password"
                       value={runtimeKey}
@@ -2431,6 +2443,14 @@ function SettingsSurface({
           />
         </SettingRow>
       </div>
+      <PromptProfilesSection
+        busy={busy}
+        copy={copy}
+        filePathHint={`${snapshot.profilePaths.coreHome}/prompt-profiles.json`}
+        setBusy={setBusy}
+        setError={setError}
+        updateState={updateState}
+      />
 
       <SectionHeading label={copy.diagnostics} spaced />
       <button className="diagnostic-row" disabled={busy} onClick={() => void runDoctor()} type="button">
@@ -2464,12 +2484,317 @@ function SettingsSurface({
         <span>
           <strong>{copy.product}</strong>
           <small>
-            {devProfile ? `${copy.devBadge} · ${snapshot.profilePaths.coreHome} · ` : ""}
-            {platformLabel(snapshot.platform)} · v{snapshot.version}
+            {devProfile ? `${copy.devBadge} В· ${snapshot.profilePaths.coreHome} В· ` : ""}
+            {platformLabel(snapshot.platform)} В· v{snapshot.version}
           </small>
         </span>
       </div>
     </ContentSurface>
+  );
+}
+
+function emptyProfileDraft(): Omit<PromptProfile, "builtIn"> {
+  return {
+    id: "",
+    name: "",
+    baseProfile: "compact",
+    exposeAsModel: true,
+    slimResumePrompt: true,
+    slimCompactionPrompt: true,
+    sharedContract: "",
+    transportContract: "",
+    answerContract: "",
+    compactPrompt: "",
+    mcpInstructions: "",
+  };
+}
+
+function PromptProfilesSection({
+  busy,
+  copy,
+  filePathHint,
+  setBusy,
+  setError,
+  updateState,
+}: {
+  busy: boolean;
+  copy: Copy;
+  filePathHint: string;
+  setBusy: (busy: boolean) => void;
+  setError: (error: string | null) => void;
+  updateState: (state: LauncherState) => void;
+}) {
+  const [profilesSnapshot, setProfilesSnapshot] = useState<PromptProfilesSnapshot | null>(null);
+  const [editing, setEditing] = useState<Omit<PromptProfile, "builtIn"> | null>(null);
+  const [isNew, setIsNew] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void api?.listPromptProfiles().then((next) => {
+      if (active) setProfilesSnapshot(next);
+    }).catch((cause) => {
+      if (active) setError(messageOf(cause));
+    });
+    return () => { active = false; };
+  }, [setError]);
+
+  const setDefaultProfile = async (id: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      setProfilesSnapshot(await api!.setDefaultPromptProfile(id));
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveDraft = async () => {
+    if (!editing) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await api!.savePromptProfile(editing);
+      setProfilesSnapshot({
+        filePath: result.filePath,
+        defaultProfileId: result.defaultProfileId,
+        profiles: result.profiles,
+      });
+      updateState(result.state);
+      setEditing(null);
+      setIsNew(false);
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const deleteProfile = async (id: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await api!.deletePromptProfile(id);
+      setProfilesSnapshot({
+        filePath: result.filePath,
+        defaultProfileId: result.defaultProfileId,
+        profiles: result.profiles,
+      });
+      updateState(result.state);
+      if (editing?.id === id) {
+        setEditing(null);
+        setIsNew(false);
+      }
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const profiles = profilesSnapshot?.profiles ?? [];
+  const defaultProfileId = profilesSnapshot?.defaultProfileId ?? "standard";
+  const resolvedPath = profilesSnapshot?.filePath || filePathHint;
+
+  return (
+    <div className="prompt-profiles-section">
+      <SectionHeading label={copy.promptProfiles} spaced />
+      <p className="prompt-profiles-intro">{copy.promptProfilesBody}</p>
+      <p className="prompt-profiles-file-note">
+        {copy.promptProfilesFileNote.replace("{path}", () => resolvedPath)}
+      </p>
+      <div className="settings-list">
+        <SettingRow body="" label={copy.defaultPromptProfile}>
+          <select
+            aria-label={copy.defaultPromptProfile}
+            className="prompt-profile-select"
+            disabled={busy || !profilesSnapshot}
+            onChange={(event) => void setDefaultProfile(event.target.value)}
+            value={defaultProfileId}
+          >
+            {profiles.map((profile) => (
+              <option key={profile.id} value={profile.id}>
+                {profile.id === "standard"
+                  ? copy.promptProfileStandard
+                  : profile.id === "compact"
+                    ? copy.promptProfileCompact
+                    : `${profile.name} (${profile.id})`}
+              </option>
+            ))}
+          </select>
+        </SettingRow>
+      </div>
+
+      <div className="prompt-profile-list">
+        {profiles.map((profile) => (
+          <div className="prompt-profile-item" key={profile.id}>
+            <div className="prompt-profile-meta">
+              <strong>{profile.name}</strong>
+              <small>
+                <code>{profile.id}</code>
+                {profile.builtIn ? ` В· ${copy.promptProfileBuiltInBadge}` : ""}
+                {profile.exposeAsModel ? ` В· ${copy.promptProfileModelRoutePrefix} chatgpt-web/zero-risk/${profile.id}` : ""}
+              </small>
+            </div>
+            {!profile.builtIn ? (
+              <div className="manual-turn-actions">
+                <SecondaryButton
+                  disabled={busy}
+                  onClick={() => {
+                    setIsNew(false);
+                    setEditing({
+                      id: profile.id,
+                      name: profile.name,
+                      baseProfile: profile.baseProfile,
+                      exposeAsModel: profile.exposeAsModel,
+                      slimResumePrompt: profile.slimResumePrompt,
+                      slimCompactionPrompt: profile.slimCompactionPrompt,
+                      sharedContract: profile.sharedContract ?? "",
+                      transportContract: profile.transportContract ?? "",
+                      answerContract: profile.answerContract ?? "",
+                      compactPrompt: profile.compactPrompt ?? "",
+                      mcpInstructions: profile.mcpInstructions ?? "",
+                    });
+                  }}
+                >
+                  {copy.editPromptProfile}
+                </SecondaryButton>
+                <SecondaryButton disabled={busy} onClick={() => void deleteProfile(profile.id)}>
+                  {copy.deletePromptProfile}
+                </SecondaryButton>
+              </div>
+            ) : null}
+          </div>
+        ))}
+      </div>
+
+      {!editing ? (
+        <div className="prompt-profile-actions">
+          <SecondaryButton
+            disabled={busy}
+            onClick={() => {
+              setIsNew(true);
+              setEditing(emptyProfileDraft());
+            }}
+          >
+            {copy.createPromptProfile}
+          </SecondaryButton>
+        </div>
+      ) : (
+        <div className="prompt-profile-editor">
+          <label className="prompt-profile-field">
+            <span>{copy.promptProfileId}</span>
+            <input
+              disabled={busy || !isNew}
+              onChange={(event) => setEditing({ ...editing, id: event.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "") })}
+              placeholder="my-compact"
+              value={editing.id}
+            />
+          </label>
+          <label className="prompt-profile-field">
+            <span>{copy.promptProfileName}</span>
+            <input
+              disabled={busy}
+              onChange={(event) => setEditing({ ...editing, name: event.target.value })}
+              placeholder="My Compact"
+              value={editing.name}
+            />
+          </label>
+          <label className="prompt-profile-field">
+            <span>{copy.promptProfileBase}</span>
+            <select
+              disabled={busy}
+              onChange={(event) => setEditing({ ...editing, baseProfile: event.target.value as BuiltInPromptProfileId })}
+              value={editing.baseProfile}
+            >
+              <option value="standard">standard</option>
+              <option value="compact">compact</option>
+            </select>
+          </label>
+          <label className="prompt-profile-checkbox">
+            <input
+              checked={editing.exposeAsModel}
+              disabled={busy}
+              onChange={(event) => setEditing({ ...editing, exposeAsModel: event.target.checked })}
+              type="checkbox"
+            />
+            <span>{copy.promptProfileExposeAsModel}</span>
+          </label>
+          <label className="prompt-profile-checkbox">
+            <input
+              checked={editing.slimResumePrompt}
+              disabled={busy}
+              onChange={(event) => setEditing({ ...editing, slimResumePrompt: event.target.checked })}
+              type="checkbox"
+            />
+            <span>{copy.promptProfileSlimResume}</span>
+          </label>
+          <label className="prompt-profile-checkbox">
+            <input
+              checked={editing.slimCompactionPrompt}
+              disabled={busy}
+              onChange={(event) => setEditing({ ...editing, slimCompactionPrompt: event.target.checked })}
+              type="checkbox"
+            />
+            <span>{copy.promptProfileSlimCompaction}</span>
+          </label>
+          <label className="prompt-profile-field">
+            <span>{copy.promptProfileSharedContract}</span>
+            <textarea
+              disabled={busy}
+              onChange={(event) => setEditing({ ...editing, sharedContract: event.target.value })}
+              rows={3}
+              value={editing.sharedContract ?? ""}
+            />
+          </label>
+          <label className="prompt-profile-field">
+            <span>{copy.promptProfileTransportContract}</span>
+            <textarea
+              disabled={busy}
+              onChange={(event) => setEditing({ ...editing, transportContract: event.target.value })}
+              rows={3}
+              value={editing.transportContract ?? ""}
+            />
+          </label>
+          <label className="prompt-profile-field">
+            <span>{copy.promptProfileAnswerContract}</span>
+            <textarea
+              disabled={busy}
+              onChange={(event) => setEditing({ ...editing, answerContract: event.target.value })}
+              rows={2}
+              value={editing.answerContract ?? ""}
+            />
+          </label>
+          <label className="prompt-profile-field">
+            <span>{copy.promptProfileCompactPrompt}</span>
+            <textarea
+              disabled={busy}
+              onChange={(event) => setEditing({ ...editing, compactPrompt: event.target.value })}
+              rows={3}
+              value={editing.compactPrompt ?? ""}
+            />
+          </label>
+          <label className="prompt-profile-field">
+            <span>{copy.promptProfileMcpInstructions}</span>
+            <textarea
+              disabled={busy}
+              onChange={(event) => setEditing({ ...editing, mcpInstructions: event.target.value })}
+              rows={2}
+              value={editing.mcpInstructions ?? ""}
+            />
+          </label>
+          <div className="manual-turn-actions">
+            <SecondaryButton disabled={busy} onClick={() => { setEditing(null); setIsNew(false); }}>
+              {copy.cancelPromptProfileEdit}
+            </SecondaryButton>
+            <PrimaryButton disabled={busy || !editing.id} onClick={() => void saveDraft()}>
+              {copy.savePromptProfile}
+            </PrimaryButton>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -3346,7 +3671,7 @@ function FatalMessage({ message }: { message: string }) {
 function browserTabTitleFromTitle(value: string | undefined, copy: Copy): string {
   const title = value?.trim();
   if (!title || title === "about:blank" || title.includes("codex-web-gpt-browser-host")) return copy.newChat;
-  return title.replace(/\s*[|–-]\s*ChatGPT\s*$/i, "") || copy.newChat;
+  return title.replace(/\s*[|вЂ“-]\s*ChatGPT\s*$/i, "") || copy.newChat;
 }
 
 function browserTabTone(status: BrowserState["tabs"][number]["status"]): "idle" | "ready" | "busy" | "error" {
@@ -3375,7 +3700,7 @@ function platformLabel(value: string): string {
 }
 
 function humanEvent(value: string): string {
-  return value.split(".").map((part) => part.replaceAll("_", " ")).join(" · ");
+  return value.split(".").map((part) => part.replaceAll("_", " ")).join(" В· ");
 }
 
 function logDetail(detail: Record<string, unknown>): string {
@@ -3384,7 +3709,7 @@ function logDetail(detail: Record<string, unknown>): string {
   return entries
     .slice(0, 3)
     .map(([key, value]) => `${key}: ${typeof value === "string" ? value : JSON.stringify(value)}`)
-    .join(" · ");
+    .join(" В· ");
 }
 
 function formatTime(value: string, language: Language): string {
