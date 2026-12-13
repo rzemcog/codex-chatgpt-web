@@ -461,7 +461,7 @@ export const LAUNCHER_MANUAL_TURN_END_TIMEOUT_MS = 15_000;
 
 async function launcherManualRequest(
   descriptor: LauncherBrowserHostDescriptor,
-  action: "start" | "wait-sent" | "wait-terminal" | "started" | "end" | "cancel",
+  action: "start" | "wait-sent" | "wait-terminal" | "started" | "activity" | "end" | "cancel",
   body: LauncherManualTurnStart | LauncherManualTurnOwner | LauncherManualTurnEnd,
   timeoutMs: number,
   abortSignal?: AbortSignal,
@@ -605,6 +605,16 @@ export async function markLauncherManualTurnStarted(
   if (!response.ok) throwManualControlError(response, body);
 }
 
+export async function reportLauncherManualActivity(
+  descriptorPath: string,
+  owner: LauncherManualTurnOwner,
+  timeoutMs = LAUNCHER_TURN_HEARTBEAT_TIMEOUT_MS,
+): Promise<void> {
+  const descriptor = readLauncherBrowserHostDescriptor(descriptorPath);
+  const { response, body } = await launcherManualRequest(descriptor, "activity", owner, timeoutMs);
+  if (!response.ok) throwManualControlError(response, body);
+}
+
 export async function waitForLauncherManualTerminal(
   descriptorPath: string,
   owner: LauncherManualTurnOwner,
@@ -655,6 +665,16 @@ export async function cancelLauncherManualTurn(
 ): Promise<void> {
   const descriptor = readLauncherBrowserHostDescriptor(descriptorPath);
   const { response, body } = await launcherManualRequest(descriptor, "cancel", owner, timeoutMs);
+  if (!response.ok) throwManualControlError(response, body);
+}
+
+export async function reportLauncherManualActivity(
+  descriptorPath: string,
+  owner: LauncherManualTurnOwner,
+  timeoutMs = LAUNCHER_TURN_HEARTBEAT_TIMEOUT_MS,
+): Promise<void> {
+  const descriptor = readLauncherBrowserHostDescriptor(descriptorPath);
+  const { response, body } = await launcherManualRequest(descriptor, "activity", owner, timeoutMs);
   if (!response.ok) throwManualControlError(response, body);
 }
 

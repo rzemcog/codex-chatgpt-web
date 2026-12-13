@@ -4814,3 +4814,112 @@ test("manual alert state machine tracks turnKind, copy connect timeout, and mult
   assert.equal(fixture.alertStateSnapshot().active, false);
   assert.equal(fixture.alertStateSnapshot().tabs.length, 0);
 });
+
+function unfinalizedDetectionFixture(overrides = {}) {
+  const notifications = [];
+  const published = [];
+  const contents = { id: 77, isDestroyed: () => false, close() {} };
+  const tab = {
+    id: "manual-tab-1",
+    traceId: "trace-manual-1",
+    label: "ChatGPT 1",
+    status: "running",
+    loading: false,
+    interactionMode: "manual",
+    manualState: "sent",
+    helperPid: 4242,
+    view: { webContents: contents },
+    manualWaiters: new Set(),
+    manualTerminalWaiters: new Set(),
+  };
+  const settings = {
+    webRequestEnabled: false,
+    webRequestGraceSec: 1,
+    mcpSilenceEnabled: false,
+    mcpSilenceSec: 15,
+    osNotificationEnabled: true,
+    ...overrides,
+  };
+  const host = Object.assign(Object.create(BrowserHost.prototype), {
+    window: { contentView: { removeChildView() {} } },
+    turnTabs: new Map([[tab.id, tab]]),
+    selectedTabId: tab.id,
+    manualTerminalSignals: new Map(),
+    manualCompletionSignals: new Map(),
+    closedTurnOwners: new Map(),
+    logger: { info() {}, warn() {}, error() {} },
+    syncPowerSaveBlocker() {},
+    syncViewVisibility() {},
+    writeDescriptor() {},
+    publishState: snapshot => published.push(snapshot),
+    snapshot() {
+      return { tabs: [...this.turnTabs.values()].map(candidate => this.tabSnapshot(candidate)) };
+    },
+    getUnfinalizedDetectionSettings: () => settings,
+    emitOsNotification: payload => { notifications.push(payload); return true; },
+  });
+  return { host, tab, contents, settings, notifications, published };
+}
+
+test("unfinalized detection flags running manual tab after conversation webRequest grace period and clears on MCP activity or dismiss", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { host, tab, contents, notifications } = unfinalizedDetectionFixture({
+    webRequestEnabled: true,
+    webRequestGraceSec: 2,
+    osNotificationEnabled: true,
+  });
+  host.markManualTurnStarted(tab.traceId, tab.helperPid);
+  assert.equal(host.tabSnapshot(tab).unfinalizedSuspected, undefined);
+
+  assert.equal(host.handleManualConversationWebRequestCompleted({
+    webContentsId: contents.id,
+    url: "https://chatgpt.com/backend-api/f/conversation/prepare",
+  }), false);
+  assert.equal(host.handleManualConversationWebRequestCompleted({
+    webContentsId: contents.id,
+    url: "https://chatgpt.com/backend-api/f/conversation",
+  }), true);
+
+  t.mock.timers.tick(1999);
+  assert.equal(host.tabSnapshot(tab).unfinalizedSuspected, undefined);
+  t.mock.timers.tick(1);
+  assert.equal(host.tabSnapshot(tab).unfinalizedSuspected, true);
+  assert.equal(notifications.length, 1);
+
+  host.dismissUnfinalizedWarning(tab.id);
+  assert.equal(host.tabSnapshot(tab).unfinalizedSuspected, undefined);
+
+  assert.equal(host.handleManualConversationWebRequestCompleted({
+    webContentsId: contents.id,
+    url: "https://chatgpt.com/backend-api/conversation",
+  }), true);
+  t.mock.timers.tick(1000);
+  host.recordManualMcpActivity(tab.traceId, tab.helperPid);
+  t.mock.timers.tick(2000);
+  assert.equal(host.tabSnapshot(tab).unfinalizedSuspected, undefined, "new MCP activity cancels pending grace timer");
+  assert.equal(notifications.length, 1);
+  host.clearUnfinalizedDetection(tab);
+});
+
+test("unfinalized detection flags running manual tab on MCP silence and clears on endManualTurn without aborting", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { host, tab, notifications } = unfinalizedDetectionFixture({
+    mcpSilenceEnabled: true,
+    mcpSilenceSec: 15,
+    osNotificationEnabled: false,
+  });
+  host.markManualTurnStarted(tab.traceId, tab.helperPid);
+  t.mock.timers.tick(10_000);
+  host.recordManualMcpActivity(tab.traceId, tab.helperPid);
+  t.mock.timers.tick(10_000);
+  assert.equal(host.tabSnapshot(tab).unfinalizedSuspected, undefined, "activity resets silence timer");
+
+  t.mock.timers.tick(5_000);
+  assert.equal(host.tabSnapshot(tab).unfinalizedSuspected, true);
+  assert.equal(notifications.length, 0, "OS notification respects unfinalizedOsNotification=false");
+  assert.equal(tab.manualState, "running", "turn is never aborted automatically");
+
+  host.endManualTurn(tab.traceId, tab.helperPid, "completed", false);
+  assert.equal(tab.unfinalizedSuspected, false);
+  assert.equal(tab.unfinalizedMcpSilenceTimer, null);
+});

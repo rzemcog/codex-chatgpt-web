@@ -43,6 +43,11 @@ export interface LauncherState {
   manualCompactionSubmitTimerEnabled: boolean;
   manualCompactionSubmitTimeoutSec: number;
   autoCopyManualPrompt: boolean;
+  unfinalizedDetectWebRequest: boolean;
+  unfinalizedWebRequestGraceSec: number;
+  unfinalizedDetectMcpSilence: boolean;
+  unfinalizedMcpSilenceSec: number;
+  unfinalizedOsNotification: boolean;
   sidebarOpen: boolean;
   sidebarWidth: number;
   browserSmokePassed?: boolean;
@@ -113,6 +118,7 @@ export interface BrowserTabState {
   canConfirmSent?: boolean;
   alertNeedsAttention?: boolean;
   alertConnectWarning?: boolean;
+  unfinalizedSuspected?: boolean;
 }
 
 export interface LogRecord {
@@ -194,6 +200,7 @@ export interface LauncherApi {
   renameBrowserTab(tabId: string, title: string): Promise<BrowserState>;
   copyManualPrompt(tabId: string): Promise<BrowserState>;
   confirmManualSent(tabId: string): Promise<BrowserState>;
+  dismissUnfinalizedWarning(tabId: string): Promise<BrowserState>;
   openLogin(): Promise<BrowserState>;
   resetEmbeddedBrowserData(): Promise<BrowserState>;
   openPasskeyLogin(): Promise<BrowserState>;
@@ -235,11 +242,19 @@ export interface LauncherApi {
       | "showBrowserDuringTurns"
       | "manualSubmitTimerEnabled"
       | "manualCompactionSubmitTimerEnabled"
-      | "autoCopyManualPrompt",
+      | "autoCopyManualPrompt"
+      | "unfinalizedDetectWebRequest"
+      | "unfinalizedDetectMcpSilence"
+      | "unfinalizedOsNotification",
     value: boolean,
   ): Promise<LauncherState>;
   setPreference(
-    key: "manualSubmitTimeoutSec" | "manualCompactionSubmitTimeoutSec" | "maxBrowserTabs",
+    key:
+      | "manualSubmitTimeoutSec"
+      | "manualCompactionSubmitTimeoutSec"
+      | "maxBrowserTabs"
+      | "unfinalizedWebRequestGraceSec"
+      | "unfinalizedMcpSilenceSec",
     value: number,
   ): Promise<LauncherState>;
   setManualAlertSettings(patch: Partial<Pick<

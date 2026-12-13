@@ -1,7 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { createHash, randomBytes } = require("node:crypto");
-const { clipboard, WebContentsView, powerMonitor, powerSaveBlocker, shell } = require("electron");
+const { clipboard, Notification, WebContentsView, powerMonitor, powerSaveBlocker, shell } = require("electron");
 const { writePrivateFileAtomic } = require("./atomic-file.cjs");
 const {
   runBrowserHelperOperation,
@@ -138,6 +138,26 @@ function normalizeBounds(bounds) {
     width: Math.min(MAX_BROWSER_VIEW_DIMENSION, Math.max(1, read(bounds?.width))),
     height: Math.min(MAX_BROWSER_VIEW_DIMENSION, Math.max(1, read(bounds?.height))),
   };
+}
+
+function isChatGptConversationStreamUrl(value) {
+  try {
+    const parsed = new URL(value);
+    return parsed.origin === CHATGPT_ORIGIN
+      && /^\/backend-api\/(?:[^/]+\/)*conversation$/.test(parsed.pathname);
+  } catch {
+    return false;
+  }
+}
+
+function defaultEmitOsNotification({ title, body }) {
+  try {
+    if (typeof Notification !== "function" || Notification.isSupported?.() === false) return false;
+    new Notification({ title, body }).show();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function allowedAuthUrl(value) {
@@ -363,6 +383,14 @@ class BrowserHost {
     }),
     publishAlertState = null,
     notifyManualAlert = null,
+    getUnfinalizedDetectionSettings = () => ({
+      webRequestEnabled: false,
+      webRequestGraceSec: 5,
+      mcpSilenceEnabled: false,
+      mcpSilenceSec: 90,
+      osNotificationEnabled: true,
+    }),
+    emitOsNotification = defaultEmitOsNotification,
   }) {
     if (typeof getConnectorName !== "function") {
       throw new Error("Browser host connector-name resolver is unavailable");
@@ -405,6 +433,8 @@ class BrowserHost {
     this.publishAlertState = publishAlertState;
     this.notifyManualAlert = notifyManualAlert;
     this.lastAlertStateJson = null;
+    this.getUnfinalizedDetectionSettings = getUnfinalizedDetectionSettings;
+    this.emitOsNotification = emitOsNotification;
     this.runBrowserHelperOperation = runBrowserHelperOperation;
     this.verifyConnectorWithBrowserHelper = verifyConnectorWithBrowserHelper;
     this.surfaceId = randomBytes(24).toString("base64url");
@@ -618,6 +648,7 @@ class BrowserHost {
         canConfirmSent: tab.manualState === "awaiting-user",
         alertNeedsAttention: tab.alertNeedsAttention === true,
         alertConnectWarning: tab.alertConnectWarning === true,
+        ...(tab.manualState === "running" && tab.unfinalizedSuspected === true ? { unfinalizedSuspected: true } : {}),
       });
     }
     return snapshot;
@@ -1475,10 +1506,156 @@ class BrowserHost {
   bindChatGptBackendRecovery() {
     this.view.webContents.session.webRequest.onCompleted(
       CHATGPT_BACKEND_REQUEST_FILTER,
-      details => browserInteractionModeFor(this) === "automatic"
-        ? this.handleChatGptBackendResponse(details)
-        : undefined,
+      details => {
+        if (browserInteractionModeFor(this) === "automatic") {
+          return this.handleChatGptBackendResponse(details);
+        }
+        return this.handleManualConversationWebRequestCompleted(details);
+      },
     );
+  }
+
+  unfinalizedDetectionSettings() {
+    const raw = typeof this.getUnfinalizedDetectionSettings === "function"
+      ? this.getUnfinalizedDetectionSettings()
+      : null;
+    return {
+      webRequestEnabled: raw?.webRequestEnabled === true,
+      webRequestGraceSec: Number.isFinite(raw?.webRequestGraceSec)
+        ? Math.min(120, Math.max(1, Math.round(raw.webRequestGraceSec)))
+        : 5,
+      mcpSilenceEnabled: raw?.mcpSilenceEnabled === true,
+      mcpSilenceSec: Number.isFinite(raw?.mcpSilenceSec)
+        ? Math.min(1800, Math.max(15, Math.round(raw.mcpSilenceSec)))
+        : 90,
+      osNotificationEnabled: raw?.osNotificationEnabled !== false,
+    };
+  }
+
+  clearUnfinalizedDetection(tab) {
+    if (!tab) return;
+    if (tab.unfinalizedWebRequestTimer) {
+      clearTimeout(tab.unfinalizedWebRequestTimer);
+      tab.unfinalizedWebRequestTimer = null;
+    }
+    if (tab.unfinalizedMcpSilenceTimer) {
+      clearTimeout(tab.unfinalizedMcpSilenceTimer);
+      tab.unfinalizedMcpSilenceTimer = null;
+    }
+    tab.unfinalizedSuspected = false;
+  }
+
+  emitUnfinalizedOsNotification(tab) {
+    const label = tab?.label || "ChatGPT";
+    try {
+      this.emitOsNotification?.({
+        title: "Zero Risk turn may be unfinalized",
+        body: `${label} may have finished generating without finalizing. Check the ChatGPT tab.`,
+      });
+    } catch {}
+  }
+
+  flagTabUnfinalizedSuspected(tab, reason) {
+    if (!tab || tab.interactionMode !== "manual" || tab.manualState !== "running") return false;
+    const wasSuspected = tab.unfinalizedSuspected === true;
+    tab.unfinalizedSuspected = true;
+    if (!wasSuspected) {
+      this.logger?.warn?.("browser.manual_unfinalized_suspected", {
+        tabId: tab.id,
+        traceId: tab.traceId,
+        reason,
+      });
+      this.publishState?.(this.snapshot());
+      if (this.unfinalizedDetectionSettings().osNotificationEnabled) {
+        this.emitUnfinalizedOsNotification(tab);
+      }
+    }
+    return true;
+  }
+
+  armUnfinalizedMcpSilenceTimer(tab) {
+    if (!tab) return;
+    if (tab.unfinalizedMcpSilenceTimer) {
+      clearTimeout(tab.unfinalizedMcpSilenceTimer);
+      tab.unfinalizedMcpSilenceTimer = null;
+    }
+    if (tab.interactionMode !== "manual" || tab.manualState !== "running") return;
+    const settings = this.unfinalizedDetectionSettings();
+    if (!settings.mcpSilenceEnabled) return;
+    const silenceMs = settings.mcpSilenceSec * 1000;
+    const baselineActivityAt = tab.lastMcpActivityAt ?? Date.now();
+    tab.unfinalizedMcpSilenceTimer = setTimeout(() => {
+      tab.unfinalizedMcpSilenceTimer = null;
+      if (this.turnTabs?.get(tab.id) !== tab || tab.manualState !== "running") return;
+      if (!this.unfinalizedDetectionSettings().mcpSilenceEnabled) return;
+      if ((tab.lastMcpActivityAt ?? 0) > baselineActivityAt) return;
+      this.flagTabUnfinalizedSuspected(tab, "mcp-silence");
+    }, silenceMs);
+  }
+
+  handleManualConversationWebRequestCompleted(details) {
+    const settings = this.unfinalizedDetectionSettings();
+    if (!settings.webRequestEnabled) return false;
+    if (!details || !isChatGptConversationStreamUrl(details.url)) return false;
+    const tab = [...(this.turnTabs?.values() ?? [])].find((candidate) => (
+      candidate.interactionMode === "manual"
+      && candidate.manualState === "running"
+      && candidate.view?.webContents
+      && !candidate.view.webContents.isDestroyed?.()
+      && candidate.view.webContents.id === details.webContentsId
+    ));
+    if (!tab) return false;
+    if (tab.unfinalizedWebRequestTimer) {
+      clearTimeout(tab.unfinalizedWebRequestTimer);
+      tab.unfinalizedWebRequestTimer = null;
+    }
+    const baselineActivityAt = tab.lastMcpActivityAt ?? 0;
+    const graceMs = settings.webRequestGraceSec * 1000;
+    tab.unfinalizedWebRequestTimer = setTimeout(() => {
+      tab.unfinalizedWebRequestTimer = null;
+      if (this.turnTabs?.get(tab.id) !== tab || tab.manualState !== "running") return;
+      if (!this.unfinalizedDetectionSettings().webRequestEnabled) return;
+      if ((tab.lastMcpActivityAt ?? 0) > baselineActivityAt) return;
+      this.flagTabUnfinalizedSuspected(tab, "web-request");
+    }, graceMs);
+    return true;
+  }
+
+  refreshUnfinalizedDetection() {
+    const settings = this.unfinalizedDetectionSettings();
+    let changed = false;
+    for (const tab of this.turnTabs?.values() ?? []) {
+      if (tab.interactionMode !== "manual") continue;
+      if (tab.manualState !== "running") {
+        if (tab.unfinalizedSuspected) changed = true;
+        this.clearUnfinalizedDetection(tab);
+        continue;
+      }
+      if (!settings.webRequestEnabled && tab.unfinalizedWebRequestTimer) {
+        clearTimeout(tab.unfinalizedWebRequestTimer);
+        tab.unfinalizedWebRequestTimer = null;
+      }
+      this.armUnfinalizedMcpSilenceTimer(tab);
+      if (!settings.webRequestEnabled && !settings.mcpSilenceEnabled && tab.unfinalizedSuspected) {
+        tab.unfinalizedSuspected = false;
+        changed = true;
+      }
+    }
+    if (changed) this.publishState?.(this.snapshot());
+  }
+
+  dismissUnfinalizedWarning(tabId) {
+    const tab = this.turnTabs.get(tabId);
+    if (!tab) throw new Error("Browser tab does not exist");
+    if (tab.interactionMode !== "manual") return this.snapshot();
+    const changed = tab.unfinalizedSuspected === true;
+    this.clearUnfinalizedDetection(tab);
+    if (tab.manualState === "running") {
+      tab.lastMcpActivityAt = Date.now();
+      this.armUnfinalizedMcpSilenceTimer(tab);
+    }
+    if (changed) this.publishState?.(this.snapshot());
+    return this.snapshot();
   }
 
   handleChatGptBackendResponse(details) {
@@ -1980,6 +2157,7 @@ class BrowserHost {
       if (tab.manualDeadlineTimer) clearTimeout(tab.manualDeadlineTimer);
       tab.manualDeadlineTimer = null;
       tab.manualDeadlineAt = null;
+      this.clearUnfinalizedDetection(tab);
       tab.prompt = null;
       tab.promptDigest = null;
       for (const resolve of tab.manualWaiters || []) resolve({ status: "cancelled" });
@@ -2032,7 +2210,8 @@ class BrowserHost {
     if (!tab) throw new Error("Browser tab does not exist");
     const running = tab.status === "running";
     if (tab.interactionMode === "manual") {
-      this.signalManualTerminal(tab, "cancelled");
+      this.clearUnfinalizedDetection(tab);
+    this.signalManualTerminal(tab, "cancelled");
       if (running && this.cancelTurn) {
         try {
           await this.cancelTurn(tab.traceId);
@@ -2902,9 +3081,29 @@ class BrowserHost {
     tab.prompt = null;
     // Retain the digest: repeated start requests must still validate the same prompt.
     tab.message = "ChatGPT is working through the Codex harness";
-    tab.lastHeartbeatAt = Date.now();
+    const now = Date.now();
+    tab.lastHeartbeatAt = now;
+    tab.lastMcpActivityAt = now;
+    this.clearUnfinalizedDetection(tab);
+    this.armUnfinalizedMcpSilenceTimer(tab);
     this.publishState?.(this.snapshot());
     this.syncAlertState();
+    return this.snapshot();
+  }
+
+  recordManualMcpActivity(traceId, helperPid) {
+    const tab = [...this.turnTabs.values()].find(candidate => candidate.traceId === traceId);
+    if (!tab || tab.interactionMode !== "manual" || tab.helperPid !== helperPid) {
+      throw new Error(`Zero Risk turn ownership mismatch: no browser tab owns ${traceId}`);
+    }
+    if (tab.manualState !== "running") return this.snapshot();
+    const now = Date.now();
+    tab.lastHeartbeatAt = now;
+    tab.lastMcpActivityAt = now;
+    const wasSuspected = tab.unfinalizedSuspected === true;
+    this.clearUnfinalizedDetection(tab);
+    this.armUnfinalizedMcpSilenceTimer(tab);
+    if (wasSuspected) this.publishState?.(this.snapshot());
     return this.snapshot();
   }
 
@@ -2929,6 +3128,7 @@ class BrowserHost {
       tab.manualDeadlineTimer = null;
       tab.manualDeadlineAt = null;
       this.clearTabAlertState(tab);
+      this.clearUnfinalizedDetection(tab);
       tab.prompt = null;
       tab.promptDigest = null;
       tab.manualState = "completed";
@@ -2948,6 +3148,7 @@ class BrowserHost {
       if (tab.manualDeadlineTimer) clearTimeout(tab.manualDeadlineTimer);
       tab.manualDeadlineTimer = null;
       tab.manualDeadlineAt = null;
+      this.clearUnfinalizedDetection(tab);
       tab.prompt = null;
       tab.promptDigest = null;
       tab.manualState = "completed";
@@ -2985,6 +3186,7 @@ class BrowserHost {
     if (!tab || tab.interactionMode !== "manual" || tab.helperPid !== helperPid) {
       throw new Error(`Zero Risk turn ownership mismatch: no browser tab owns ${traceId}`);
     }
+    this.clearUnfinalizedDetection(tab);
     this.signalManualTerminal(tab, "cancelled");
     this.removeTurnTab(tab, true);
     return { cancelledByUser: true };

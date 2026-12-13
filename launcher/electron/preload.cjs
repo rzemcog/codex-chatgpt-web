@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld("codexWebLauncher", {
   renameBrowserTab: (tabId, title) => ipcRenderer.invoke("launcher:browser-tab-rename", tabId, title),
   copyManualPrompt: (tabId) => ipcRenderer.invoke("launcher:manual-prompt-copy", tabId),
   confirmManualSent: (tabId) => ipcRenderer.invoke("launcher:manual-prompt-sent", tabId),
+  dismissUnfinalizedWarning: (tabId) => ipcRenderer.invoke("launcher:manual-unfinalized-dismiss", tabId),
   openLogin: () => ipcRenderer.invoke("launcher:browser-login"),
   resetEmbeddedBrowserData: () => ipcRenderer.invoke("launcher:browser-reset-data"),
   openPasskeyLogin: () => ipcRenderer.invoke("launcher:browser-passkey-login"),

@@ -17,6 +17,10 @@ const MANUAL_ALERT_REPEAT_MIN_SEC = 2;
 const MANUAL_ALERT_REPEAT_MAX_SEC = 300;
 const MANUAL_ALERT_CONNECT_TIMEOUT_MIN_SEC = 5;
 const MANUAL_ALERT_CONNECT_TIMEOUT_MAX_SEC = 300;
+const UNFINALIZED_WEB_REQUEST_GRACE_MIN_SEC = 1;
+const UNFINALIZED_WEB_REQUEST_GRACE_MAX_SEC = 120;
+const UNFINALIZED_MCP_SILENCE_MIN_SEC = 15;
+const UNFINALIZED_MCP_SILENCE_MAX_SEC = 1800;
 
 function clampManualTimeoutSec(value) {
   return Math.min(MANUAL_TIMEOUT_MAX_SEC, Math.max(MANUAL_TIMEOUT_MIN_SEC, Math.round(value)));
@@ -45,6 +49,11 @@ const DEFAULT_STATE = Object.freeze({
   manualCompactionSubmitTimerEnabled: true,
   manualCompactionSubmitTimeoutSec: 120,
   autoCopyManualPrompt: true,
+  unfinalizedDetectWebRequest: false,
+  unfinalizedWebRequestGraceSec: 5,
+  unfinalizedDetectMcpSilence: false,
+  unfinalizedMcpSilenceSec: 90,
+  unfinalizedOsNotification: true,
   browserSmokePassed: false,
   browserSmokeVersion: null,
   sidebarOpen: true,
@@ -86,6 +95,11 @@ function sanitizeCustomTabTitles(raw) {
   return Object.fromEntries(entries);
 }
 
+function clampInteger(value, min, max, fallback) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(value)));
+}
+
 function nextSessionRefreshReminderAt(now = Date.now()) {
   if (!Number.isFinite(now)) throw new Error("Session refresh reminder time must be finite");
   return new Date(now + SESSION_REFRESH_REMINDER_INTERVAL_MS).toISOString();
@@ -118,6 +132,9 @@ function readState(filePath) {
       "manualSubmitTimerEnabled",
       "manualCompactionSubmitTimerEnabled",
       "autoCopyManualPrompt",
+      "unfinalizedDetectWebRequest",
+      "unfinalizedDetectMcpSilence",
+      "unfinalizedOsNotification",
       "browserSmokePassed",
       "sidebarOpen",
       "manualAlertsEnabled",
@@ -135,6 +152,18 @@ function readState(filePath) {
         ? clampManualTimeoutSec(state[key])
         : DEFAULT_STATE[key];
     }
+    state.unfinalizedWebRequestGraceSec = clampInteger(
+      state.unfinalizedWebRequestGraceSec,
+      UNFINALIZED_WEB_REQUEST_GRACE_MIN_SEC,
+      UNFINALIZED_WEB_REQUEST_GRACE_MAX_SEC,
+      DEFAULT_STATE.unfinalizedWebRequestGraceSec,
+    );
+    state.unfinalizedMcpSilenceSec = clampInteger(
+      state.unfinalizedMcpSilenceSec,
+      UNFINALIZED_MCP_SILENCE_MIN_SEC,
+      UNFINALIZED_MCP_SILENCE_MAX_SEC,
+      DEFAULT_STATE.unfinalizedMcpSilenceSec,
+    );
     if (state.browserInteractionMode !== "automatic" && state.browserInteractionMode !== "manual") {
       state.browserInteractionMode = DEFAULT_STATE.browserInteractionMode;
     }
@@ -313,6 +342,11 @@ module.exports = {
   SESSION_REFRESH_REMINDER_INTERVAL_MS,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
+  UNFINALIZED_MCP_SILENCE_MAX_SEC,
+  UNFINALIZED_MCP_SILENCE_MIN_SEC,
+  UNFINALIZED_WEB_REQUEST_GRACE_MAX_SEC,
+  UNFINALIZED_WEB_REQUEST_GRACE_MIN_SEC,
+  clampInteger,
   clampManualTimeoutSec,
   createStateStore,
   nextSessionRefreshReminderAt,

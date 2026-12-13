@@ -10,6 +10,7 @@ import {
   LauncherManualTurnTimedOutError,
   markLauncherManualTurnStarted,
   releaseLauncherRetainedConversation,
+  reportLauncherManualActivity,
   startLauncherManualTurn,
   waitForLauncherManualSent,
   waitForLauncherManualTerminal,
@@ -147,6 +148,7 @@ export interface ChatGptZeroRiskManualControl {
     options?: { abortSignal?: AbortSignal; timeoutMs?: number },
   ): Promise<{ status: "cancelled" | "failed" }>;
   markStarted(descriptorPath: string, owner: LauncherManualTurnOwner): Promise<void>;
+  activity?(descriptorPath: string, owner: LauncherManualTurnOwner): Promise<void>;
   end(descriptorPath: string, activity: LauncherManualTurnEnd): Promise<unknown>;
   cancel(descriptorPath: string, owner: LauncherManualTurnOwner): Promise<void>;
 }
@@ -156,6 +158,7 @@ const launcherZeroRiskManualControl: ChatGptZeroRiskManualControl = {
   waitSent: waitForLauncherManualSent,
   waitTerminal: waitForLauncherManualTerminal,
   markStarted: markLauncherManualTurnStarted,
+  activity: reportLauncherManualActivity,
   end: endLauncherManualTurn,
   cancel: cancelLauncherManualTurn,
 };
@@ -719,7 +722,12 @@ export function createChatGptWebAdapter(
         trace,
         text,
         usageInput: checkpointInput.parsed,
-        manualControl: { surfaceNonce },
+        manualControl: {
+          surfaceNonce,
+          reportActivity: () => {
+            void zeroRiskManualControl.activity?.(retainedLauncherDescriptor, owner).catch(() => {});
+          },
+        },
         ...(conversationKey ? { conversationKey } : {}),
         ...(releaseRetainedConversation ? { releaseRetainedConversation } : {}),
         retireCapability: async () => {
@@ -1379,6 +1387,7 @@ export function createChatGptWebAdapter(
                   session.runtime.trace.recordProgress();
                   session.markResultDelivered(message.toolCallId);
                 }
+                session.runtime.manualControl?.reportActivity?.();
               }
             } else if (session.outstanding().length > 0) {
               throw new Error("Read-only ChatGPT Web runtime cannot own local tool calls");
@@ -1409,6 +1418,7 @@ export function createChatGptWebAdapter(
                     throw new Error("ChatGPT broker returned tools for a read-only browser turn");
                   }
                   if (requests.length > 0) {
+                    session.runtime.manualControl?.reportActivity?.();
                     const revision = externalProgress.recordToolBatch(requests.length);
                     session.runtime.trace.recordProgress();
                     if (!session.runtime.manualControl) {

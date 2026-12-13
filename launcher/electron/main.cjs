@@ -41,6 +41,11 @@ const { DEVELOPMENT_PROFILE, resolveLauncherProfile } = require("./profile.cjs")
 const { runtimeBundlePaths } = require("./runtime-command.cjs");
 const { createUpdateController } = require("./update.cjs");
 const {
+  UNFINALIZED_MCP_SILENCE_MAX_SEC,
+  UNFINALIZED_MCP_SILENCE_MIN_SEC,
+  UNFINALIZED_WEB_REQUEST_GRACE_MAX_SEC,
+  UNFINALIZED_WEB_REQUEST_GRACE_MIN_SEC,
+  clampInteger,
   clampManualTimeoutSec,
   createStateStore,
   nextSessionRefreshReminderAt,
@@ -670,6 +675,7 @@ function registerIpc({ logger, stateStore }) {
   handle("launcher:browser-tab-rename", (_event, tabId, title) => browserHost.renameTab(tabId, title));
   handle("launcher:manual-prompt-copy", (_event, tabId) => browserHost.copyManualPrompt(tabId));
   handle("launcher:manual-prompt-sent", (_event, tabId) => browserHost.confirmManualSent(tabId));
+  handle("launcher:manual-unfinalized-dismiss", (_event, tabId) => browserHost.dismissUnfinalizedWarning(tabId));
   handle("launcher:browser-login", async () => {
     const browser = await browserHost.openLogin();
     if (browser.authenticated) {
@@ -1082,6 +1088,39 @@ function registerIpc({ logger, stateStore }) {
       }
       return stateStore.update({ [key]: clampManualTimeoutSec(value) });
     }
+    if (key === "unfinalizedDetectWebRequest"
+      || key === "unfinalizedDetectMcpSilence"
+      || key === "unfinalizedOsNotification") {
+      const state = stateStore.update({ [key]: value === true });
+      browserHost?.refreshUnfinalizedDetection?.();
+      return state;
+    }
+    if (key === "unfinalizedWebRequestGraceSec") {
+      const current = stateStore.read().unfinalizedWebRequestGraceSec;
+      const numeric = typeof value === "number" ? value : Number(value);
+      const clamped = clampInteger(
+        numeric,
+        UNFINALIZED_WEB_REQUEST_GRACE_MIN_SEC,
+        UNFINALIZED_WEB_REQUEST_GRACE_MAX_SEC,
+        current,
+      );
+      const state = stateStore.update({ [key]: clamped });
+      browserHost?.refreshUnfinalizedDetection?.();
+      return state;
+    }
+    if (key === "unfinalizedMcpSilenceSec") {
+      const current = stateStore.read().unfinalizedMcpSilenceSec;
+      const numeric = typeof value === "number" ? value : Number(value);
+      const clamped = clampInteger(
+        numeric,
+        UNFINALIZED_MCP_SILENCE_MIN_SEC,
+        UNFINALIZED_MCP_SILENCE_MAX_SEC,
+        current,
+      );
+      const state = stateStore.update({ [key]: clamped });
+      browserHost?.refreshUnfinalizedDetection?.();
+      return state;
+    }
     throw new Error("Unknown preference");
   });
   handle("launcher:set-manual-alert-settings", (_event, patch) => {
@@ -1384,6 +1423,16 @@ async function start() {
         }
       });
       notification.show();
+    },
+    getUnfinalizedDetectionSettings: () => {
+      const state = stateStore.read();
+      return {
+        webRequestEnabled: state.unfinalizedDetectWebRequest,
+        webRequestGraceSec: state.unfinalizedWebRequestGraceSec,
+        mcpSilenceEnabled: state.unfinalizedDetectMcpSilence,
+        mcpSilenceSec: state.unfinalizedMcpSilenceSec,
+        osNotificationEnabled: state.unfinalizedOsNotification,
+      };
     },
   });
   await browserHost.ready();
