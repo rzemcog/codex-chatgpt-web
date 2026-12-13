@@ -25,6 +25,7 @@ import { ChatGptBrowserWorker, chatGptSuspensionClock, remainingStageBudgetMs } 
 import { extractChatGptTurnEnvironment, extractChatGptTurnIdentity, priorChatGptAbortedTurnIds } from "./environment";
 import { CHATGPT_WEB_LUNA_MODEL_ID, resolveChatGptWebModelMode, type ChatGptWebCapabilities } from "./model";
 import { chatGptReadOnlyContextWarning, compileChatGptWebPrompt } from "./prompt";
+import { getDefaultPromptProfileId, resolvePromptProfile } from "./prompt-profiles";
 import { createChatGptStructuredOutputValidator } from "./output-validation";
 import { chatGptWebTurnRetryPolicy } from "./retry-policy";
 import { TurnBroker, type BrokerToolRequest, type BrokerToolResult, type TurnBrokerOwner } from "./turn-broker";
@@ -480,9 +481,11 @@ export function createChatGptWebAdapter(
       : undefined;
     const preparePrompt = (input: CodexParsedRequest, transactionId?: string, turnToken?: string) => {
       const compile = experimentalBiggerContext ? compileBiggerContextPrompt : compileChatGptWebPrompt;
+      const promptProfile = resolvePromptProfile(input._promptProfileId ?? getDefaultPromptProfileId());
       return compile(input, turnCapabilities, turnToken, {
         appName: worker.appName, includeContextTokenBreakdown: true, captureLunaCheckpoint, experimentalSkillAttachments,
         multipartTransactionId: transactionId,
+        promptProfile,
       });
     };
     if (captureLunaCheckpoint) {
@@ -579,18 +582,21 @@ export function createChatGptWebAdapter(
         try {
           activeToken = await broker.registerSafe(environment, surfaceNonce, undefined, traceId);
           observeCapabilityRetirement(activeToken, externalProgress);
+          const promptProfile = resolvePromptProfile(
+            checkpointInput.parsed._promptProfileId ?? getDefaultPromptProfileId(),
+          );
           const compiled = compileChatGptWebPrompt(
             checkpointInput.parsed,
             turnCapabilities,
             activeToken,
-            { manualControl: true, appName: provider.chatgptWeb?.appName },
+            { manualControl: true, appName: provider.chatgptWeb?.appName, promptProfile },
           );
           const resumeCompiled = resumeInput
             ? compileChatGptWebPrompt(
               resumeInput,
               turnCapabilities,
               activeToken,
-              { manualControl: true, appName: provider.chatgptWeb?.appName },
+              { manualControl: true, appName: provider.chatgptWeb?.appName, promptProfile, isRetainedResume: true },
             )
             : undefined;
           for (const candidate of [compiled, resumeCompiled]) {

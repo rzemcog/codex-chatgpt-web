@@ -2825,3 +2825,94 @@ code {
   .activity-task-detail { flex-basis: calc(100% - 30px); }
   .activity-task > button { margin-left: 22px; }
 }
+
+.prompt-profiles-section {
+  display: grid;
+  gap: 12px;
+}
+.prompt-profiles-intro,
+.prompt-profiles-file-note {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.prompt-profile-select {
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-background-control);
+  color: var(--color-text-primary);
+  font-size: var(--text-sm);
+}
+.prompt-profile-list {
+  display: grid;
+  border-top: 1px solid var(--color-border);
+}
+.prompt-profile-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--color-border);
+}
+.prompt-profile-meta {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.prompt-profile-meta strong {
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--color-text-primary);
+}
+.prompt-profile-meta small {
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+.prompt-profile-actions {
+  display: flex;
+  justify-content: flex-start;
+}
+.prompt-profile-editor {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-background-control);
+}
+.prompt-profile-field {
+  display: grid;
+  gap: 4px;
+}
+.prompt-profile-field > span {
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+}
+.prompt-profile-field input,
+.prompt-profile-field select,
+.prompt-profile-field textarea {
+  width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-background-surface);
+  color: var(--color-text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+.prompt-profile-field textarea {
+  resize: vertical;
+}
+.prompt-profile-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-sm);
+  color: var(--color-text-primary);
+}

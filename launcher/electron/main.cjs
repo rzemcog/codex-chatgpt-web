@@ -24,6 +24,7 @@ const { localeForEmbeddedBrowser } = require("./browser-locale.cjs");
 const { SessionReminderView } = require("./session-reminder-view.cjs");
 const { BrowserControlServer } = require("./control-server.cjs");
 const { LimitsController } = require("./limits-controller.cjs");
+const promptProfiles = require("./prompt-profiles.cjs");
 const { SOURCE_URL: LIMITS_SOURCE_URL } = require("./limits-store.cjs");
 const { releaseRetainedConversation } = require("./retained-turn-release.cjs");
 const { getAutostart, setAutostart } = require("./autostart.cjs");
@@ -1014,6 +1015,36 @@ function registerIpc({ logger, stateStore }) {
     if (!IS_DEV_PROFILE) startCatalogVerificationMonitor({ logger, stateStore });
     return state;
   });
+  handle("launcher:prompt-profiles-list", () => promptProfiles.loadPromptProfilesSnapshot(CORE_HOME));
+  handle("launcher:prompt-profiles-save", (_event, profile) => {
+    const { snapshot, catalogChanged } = promptProfiles.saveCustomPromptProfile(CORE_HOME, profile);
+    let state = stateStore.read();
+    if (catalogChanged) {
+      state = stateStore.update({
+        codexCatalogVerified: IS_DEV_PROFILE,
+        codexRestartRequired: !IS_DEV_PROFILE,
+      });
+      send("launcher:state-changed", state);
+      if (!IS_DEV_PROFILE) startCatalogVerificationMonitor({ logger, stateStore });
+    }
+    return { ...snapshot, state };
+  });
+  handle("launcher:prompt-profiles-delete", (_event, id) => {
+    const { snapshot, catalogChanged } = promptProfiles.deleteCustomPromptProfile(CORE_HOME, id);
+    let state = stateStore.read();
+    if (catalogChanged) {
+      state = stateStore.update({
+        codexCatalogVerified: IS_DEV_PROFILE,
+        codexRestartRequired: !IS_DEV_PROFILE,
+      });
+      send("launcher:state-changed", state);
+      if (!IS_DEV_PROFILE) startCatalogVerificationMonitor({ logger, stateStore });
+    }
+    return { ...snapshot, state };
+  });
+  handle("launcher:prompt-profiles-set-default", (_event, id) => (
+    promptProfiles.setDefaultPromptProfile(CORE_HOME, id)
+  ));
   handle("launcher:browser-interaction-mode", async (_event, rawMode) => {
     const mode = validateBrowserInteractionMode(rawMode);
     const current = stateStore.read();

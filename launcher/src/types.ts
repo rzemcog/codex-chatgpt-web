@@ -6,6 +6,29 @@ export type LauncherProfile = "production" | "development";
 export type BrowserInteractionMode = "automatic" | "manual";
 export type Surface = "browser" | "setup" | "mcp" | "activity" | "limits" | "settings";
 
+export type BuiltInPromptProfileId = "standard" | "compact";
+
+export interface PromptProfile {
+  id: string;
+  name: string;
+  baseProfile: BuiltInPromptProfileId;
+  exposeAsModel: boolean;
+  slimResumePrompt: boolean;
+  slimCompactionPrompt: boolean;
+  sharedContract?: string;
+  transportContract?: string;
+  answerContract?: string;
+  compactPrompt?: string;
+  mcpInstructions?: string;
+  builtIn?: boolean;
+}
+
+export interface PromptProfilesSnapshot {
+  filePath: string;
+  defaultProfileId: string;
+  profiles: PromptProfile[];
+}
+
 export interface LauncherState {
   version: 1;
   language: Language | null;
@@ -185,6 +208,10 @@ export interface LauncherApi {
   setFreshConversationPerTurn(enabled: boolean): Promise<LauncherState>;
   setTemporaryChats(enabled: boolean): Promise<LauncherState>;
   setZeroRiskPro(enabled: boolean): Promise<LauncherState>;
+  listPromptProfiles(): Promise<PromptProfilesSnapshot>;
+  savePromptProfile(profile: Omit<PromptProfile, "builtIn">): Promise<PromptProfilesSnapshot & { state: LauncherState }>;
+  deletePromptProfile(id: string): Promise<PromptProfilesSnapshot & { state: LauncherState }>;
+  setDefaultPromptProfile(id: string): Promise<PromptProfilesSnapshot>;
   setBrowserInteractionMode(mode: BrowserInteractionMode): Promise<{
     state: LauncherState;
     credentialsRequired: boolean;
