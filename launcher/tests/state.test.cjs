@@ -7,6 +7,7 @@ const {
   SESSION_REFRESH_REMINDER_INTERVAL_MS,
   createStateStore,
   nextSessionRefreshReminderAt,
+  validateManualAlertSettingsPatch,
   validateSidebarState,
 } = require("../electron/state.cjs");
 
@@ -95,6 +96,18 @@ test("launcher state persists onboarding, language, and autostart atomically", (
       mcpGuideStep: 0,
       sessionRefreshReminderAt: null,
       customTabTitles: {},
+      manualAlertsEnabled: false,
+      manualAlertOnInitial: false,
+      manualAlertOnCompaction: true,
+      manualAlertOnPostCompaction: true,
+      manualAlertOnRetained: true,
+      manualAlertSoundPreset: "chime",
+      manualAlertCustomSoundPath: null,
+      manualAlertMode: "repeat",
+      manualAlertRepeatIntervalSec: 10,
+      manualAlertConnectTimeoutSec: 20,
+      manualAlertOsNotification: true,
+      manualAlertFlashFrame: false,
     });
     store.update({
       language: "zh-CN",
@@ -133,6 +146,18 @@ test("launcher state persists onboarding, language, and autostart atomically", (
       mcpGuideStep: 0,
       sessionRefreshReminderAt: null,
       customTabTitles: {},
+      manualAlertsEnabled: false,
+      manualAlertOnInitial: false,
+      manualAlertOnCompaction: true,
+      manualAlertOnPostCompaction: true,
+      manualAlertOnRetained: true,
+      manualAlertSoundPreset: "chime",
+      manualAlertCustomSoundPath: null,
+      manualAlertMode: "repeat",
+      manualAlertRepeatIntervalSec: 10,
+      manualAlertConnectTimeoutSec: 20,
+      manualAlertOsNotification: true,
+      manualAlertFlashFrame: false,
     });
     if (process.platform !== "win32") assert.equal(fs.statSync(file).mode & 0o077, 0);
     assert.equal(fs.readdirSync(root).some(name => name.includes(".tmp-")), false);
@@ -222,6 +247,18 @@ test("persisted sidebar corruption is repaired without changing the rest of laun
       mcpGuideStep: 0,
       sessionRefreshReminderAt: null,
       customTabTitles: {},
+      manualAlertsEnabled: false,
+      manualAlertOnInitial: false,
+      manualAlertOnCompaction: true,
+      manualAlertOnPostCompaction: true,
+      manualAlertOnRetained: true,
+      manualAlertSoundPreset: "chime",
+      manualAlertCustomSoundPath: null,
+      manualAlertMode: "repeat",
+      manualAlertRepeatIntervalSec: 10,
+      manualAlertConnectTimeoutSec: 20,
+      manualAlertOsNotification: true,
+      manualAlertFlashFrame: false,
     });
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
@@ -375,6 +412,75 @@ test("custom tab titles are trimmed, bounded to 100 chars, and pruned to 200 ent
     assert.equal(updated.customTabTitles["conv-6"], "Thread 6");
     assert.equal(updated.customTabTitles.long, "x".repeat(100));
     assert.deepEqual(createStateStore(file).read().customTabTitles, updated.customTabTitles);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("manual alert settings default, clamp bounds, and repair invalid persisted values", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-web-gpt-alert-state-"));
+  const file = path.join(root, "state.json");
+  try {
+    const store = createStateStore(file);
+    const initial = store.read();
+    assert.equal(initial.manualAlertsEnabled, false);
+    assert.equal(initial.manualAlertOnInitial, false);
+    assert.equal(initial.manualAlertOnCompaction, true);
+    assert.equal(initial.manualAlertOnPostCompaction, true);
+    assert.equal(initial.manualAlertOnRetained, true);
+    assert.equal(initial.manualAlertSoundPreset, "chime");
+    assert.equal(initial.manualAlertCustomSoundPath, null);
+    assert.equal(initial.manualAlertMode, "repeat");
+    assert.equal(initial.manualAlertRepeatIntervalSec, 10);
+    assert.equal(initial.manualAlertConnectTimeoutSec, 20);
+    assert.equal(initial.manualAlertOsNotification, true);
+    assert.equal(initial.manualAlertFlashFrame, false);
+
+    const validated = validateManualAlertSettingsPatch({
+      manualAlertsEnabled: true,
+      manualAlertOnInitial: true,
+      manualAlertSoundPreset: "bell",
+      manualAlertMode: "continuous",
+      manualAlertRepeatIntervalSec: 1,
+      manualAlertConnectTimeoutSec: 999,
+      manualAlertFlashFrame: true,
+    });
+    assert.deepEqual(validated, {
+      manualAlertsEnabled: true,
+      manualAlertOnInitial: true,
+      manualAlertSoundPreset: "bell",
+      manualAlertMode: "continuous",
+      manualAlertRepeatIntervalSec: 2,
+      manualAlertConnectTimeoutSec: 300,
+      manualAlertFlashFrame: true,
+    });
+    store.update(validated);
+    const reloaded = createStateStore(file).read();
+    assert.equal(reloaded.manualAlertsEnabled, true);
+    assert.equal(reloaded.manualAlertRepeatIntervalSec, 2);
+    assert.equal(reloaded.manualAlertConnectTimeoutSec, 300);
+    assert.equal(reloaded.manualAlertSoundPreset, "bell");
+
+    assert.throws(() => validateManualAlertSettingsPatch({ manualAlertSoundPreset: "invalid" }), /preset/i);
+    assert.throws(() => validateManualAlertSettingsPatch({ manualAlertMode: "forever" }), /mode/i);
+    assert.throws(() => validateManualAlertSettingsPatch({ manualAlertsEnabled: "yes" }), /boolean/i);
+
+    fs.writeFileSync(file, JSON.stringify({
+      version: 1,
+      manualAlertsEnabled: "yes",
+      manualAlertSoundPreset: "nope",
+      manualAlertCustomSoundPath: "",
+      manualAlertMode: "bad",
+      manualAlertRepeatIntervalSec: 999,
+      manualAlertConnectTimeoutSec: 1,
+    }));
+    const repaired = createStateStore(file).read();
+    assert.equal(repaired.manualAlertsEnabled, false);
+    assert.equal(repaired.manualAlertSoundPreset, "chime");
+    assert.equal(repaired.manualAlertCustomSoundPath, null);
+    assert.equal(repaired.manualAlertMode, "repeat");
+    assert.equal(repaired.manualAlertRepeatIntervalSec, 300);
+    assert.equal(repaired.manualAlertConnectTimeoutSec, 5);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

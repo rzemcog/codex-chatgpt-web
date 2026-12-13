@@ -5,6 +5,19 @@ export type Language = keyof typeof languages;
 export type LauncherProfile = "production" | "development";
 export type BrowserInteractionMode = "automatic" | "manual";
 export type Surface = "browser" | "setup" | "mcp" | "activity" | "limits" | "settings";
+export type ManualTurnKind = "initial" | "compaction" | "post-compaction" | "retained";
+export type ManualAlertSoundPreset = "chime" | "double-beep" | "bell" | "pulse" | "custom";
+export type ManualAlertMode = "once" | "repeat" | "continuous";
+
+export interface ManualAlertState {
+  active: boolean;
+  tabs: Array<{
+    tabId: string;
+    title: string;
+    turnKind: ManualTurnKind;
+    connectWarning: boolean;
+  }>;
+}
 
 export interface LauncherState {
   version: 1;
@@ -42,6 +55,18 @@ export interface LauncherState {
   mcpGuideStep: number;
   sessionRefreshReminderAt: string | null;
   customTabTitles: Record<string, string>;
+  manualAlertsEnabled: boolean;
+  manualAlertOnInitial: boolean;
+  manualAlertOnCompaction: boolean;
+  manualAlertOnPostCompaction: boolean;
+  manualAlertOnRetained: boolean;
+  manualAlertSoundPreset: ManualAlertSoundPreset;
+  manualAlertCustomSoundPath: string | null;
+  manualAlertMode: ManualAlertMode;
+  manualAlertRepeatIntervalSec: number;
+  manualAlertConnectTimeoutSec: number;
+  manualAlertOsNotification: boolean;
+  manualAlertFlashFrame: boolean;
 }
 
 export interface BrowserState {
@@ -82,9 +107,12 @@ export interface BrowserTabState {
     activeToolCalls: number;
   };
   manualState?: "awaiting-user" | "sent" | "running" | "completed" | "timed-out" | "cancelled" | "failed";
+  manualTurnKind?: ManualTurnKind;
   manualDeadlineAt?: string;
   canCopyPrompt?: boolean;
   canConfirmSent?: boolean;
+  alertNeedsAttention?: boolean;
+  alertConnectWarning?: boolean;
 }
 
 export interface LogRecord {
@@ -144,6 +172,7 @@ export interface LauncherSnapshot {
   smokePassed: boolean;
   operation: OperationState | null;
   update: UpdateState;
+  alertState?: ManualAlertState;
 }
 
 export interface LauncherApi {
@@ -213,6 +242,23 @@ export interface LauncherApi {
     key: "manualSubmitTimeoutSec" | "manualCompactionSubmitTimeoutSec" | "maxBrowserTabs",
     value: number,
   ): Promise<LauncherState>;
+  setManualAlertSettings(patch: Partial<Pick<
+    LauncherState,
+    | "manualAlertsEnabled"
+    | "manualAlertOnInitial"
+    | "manualAlertOnCompaction"
+    | "manualAlertOnPostCompaction"
+    | "manualAlertOnRetained"
+    | "manualAlertSoundPreset"
+    | "manualAlertCustomSoundPath"
+    | "manualAlertMode"
+    | "manualAlertRepeatIntervalSec"
+    | "manualAlertConnectTimeoutSec"
+    | "manualAlertOsNotification"
+    | "manualAlertFlashFrame"
+  >>): Promise<LauncherState>;
+  pickAlertSound(): Promise<string | null>;
+  readAlertSound(filePath: string): Promise<{ dataBase64: string; mimeType: string } | null>;
   setSidebarState(state: { open: boolean; width: number }): Promise<LauncherState>;
   logs(limit?: number): Promise<LogRecord[]>;
   exportLogs(): Promise<string | null>;
@@ -227,6 +273,7 @@ export interface LauncherApi {
   onOperation(listener: (state: OperationState) => void): () => void;
   onLog(listener: (record: LogRecord) => void): () => void;
   onUpdateState(listener: (state: UpdateState) => void): () => void;
+  onAlertState(listener: (state: ManualAlertState) => void): () => void;
 }
 
 declare global {

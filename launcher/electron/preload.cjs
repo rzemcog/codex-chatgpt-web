@@ -56,6 +56,9 @@ contextBridge.exposeInMainWorld("codexWebLauncher", {
   setZeroRiskPro: (enabled) => ipcRenderer.invoke("launcher:zero-risk-pro", enabled),
   setBrowserInteractionMode: (mode) => ipcRenderer.invoke("launcher:browser-interaction-mode", mode),
   setPreference: (key, value) => ipcRenderer.invoke("launcher:set-preference", key, value),
+  setManualAlertSettings: (patch) => ipcRenderer.invoke("launcher:set-manual-alert-settings", patch),
+  pickAlertSound: () => ipcRenderer.invoke("launcher:pick-alert-sound"),
+  readAlertSound: (filePath) => ipcRenderer.invoke("launcher:read-alert-sound", filePath),
   setSidebarState: (state) => ipcRenderer.invoke("launcher:sidebar-state", state),
   logs: (limit) => ipcRenderer.invoke("launcher:logs", limit),
   exportLogs: () => ipcRenderer.invoke("launcher:export-logs"),
@@ -70,4 +73,5 @@ contextBridge.exposeInMainWorld("codexWebLauncher", {
   onOperation: (listener) => subscription("launcher:operation", listener),
   onLog: (listener) => subscription("launcher:log", listener),
   onUpdateState: (listener) => subscription("launcher:update-state", listener),
+  onAlertState: (listener) => subscription("launcher:alert-state", listener),
 });

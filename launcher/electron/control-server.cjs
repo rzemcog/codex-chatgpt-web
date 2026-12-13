@@ -209,6 +209,10 @@ class BrowserControlServer {
           if (body.compaction !== undefined && body.compaction !== true) {
             throw new Error("manual compaction flag is invalid");
           }
+          if (body.turnKind !== undefined
+            && !["initial", "compaction", "post-compaction", "retained"].includes(body.turnKind)) {
+            throw new Error("manual turn kind is invalid");
+          }
           const acquisition = new AbortController();
           const onClose = () => {
             if (!response.writableFinished) acquisition.abort(new Error("Manual turn start caller disconnected"));
@@ -225,7 +229,11 @@ class BrowserControlServer {
                   body.conversationKey,
                   body.resumePrompt,
                   body.compaction === true,
-                  { signal: acquisition.signal, observerTimeoutMs: MANUAL_SENT_OBSERVER_TIMEOUT_MS },
+                  {
+                    signal: acquisition.signal,
+                    observerTimeoutMs: MANUAL_SENT_OBSERVER_TIMEOUT_MS,
+                    turnKind: body.turnKind,
+                  },
                 )
               : host.beginManualTurn(
                   body.traceId,
@@ -234,6 +242,7 @@ class BrowserControlServer {
                   body.conversationKey,
                   body.resumePrompt,
                   body.compaction === true,
+                  body.turnKind,
                 );
           } finally {
             response.off("close", onClose);

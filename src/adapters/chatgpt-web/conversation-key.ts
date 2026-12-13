@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { SUMMARY_PREFIX } from "../../responses/compaction";
+import { isReadableCompactionSummaryText, SUMMARY_PREFIX } from "../../responses/compaction";
 import type { CodexParsedRequest } from "../../types";
 import { extractChatGptTurnIdentity } from "./environment";
 
@@ -41,6 +41,14 @@ export function chatGptConversationKey(
     ...(parsed._chatgptModelFamily ? { modelFamily: parsed._chatgptModelFamily } : {}),
     compaction: compactionEpoch(raw?.input),
   })).digest("hex");
+}
+
+export function hasCompactionEpoch(parsed: CodexParsedRequest): boolean {
+  const raw = parsed._rawBody as { input?: unknown[] } | undefined;
+  if (compactionEpoch(raw?.input) !== null) return true;
+  return parsed.context.messages.some(
+    message => message.role === "user" && isReadableCompactionSummaryText(message.content),
+  );
 }
 
 /** Full history remains canonical; a retained epoch receives only the suffix after its last assistant reply. */
