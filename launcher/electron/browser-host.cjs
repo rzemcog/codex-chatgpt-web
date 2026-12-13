@@ -339,6 +339,11 @@ class BrowserHost {
     clipboardApi = clipboard,
     getBrowserInteractionMode = () => "automatic",
     getUseTemporaryChats = () => true,
+    getManualSubmitTimerEnabled = () => true,
+    getManualSubmitTimeoutSec = () => 60,
+    getManualCompactionSubmitTimerEnabled = () => true,
+    getManualCompactionSubmitTimeoutSec = () => 120,
+    getAutoCopyManualPrompt = () => true,
   }) {
     if (typeof getConnectorName !== "function") {
       throw new Error("Browser host connector-name resolver is unavailable");
@@ -369,6 +374,11 @@ class BrowserHost {
     this.clipboard = clipboardApi;
     this.getBrowserInteractionMode = getBrowserInteractionMode;
     this.getUseTemporaryChats = getUseTemporaryChats;
+    this.getManualSubmitTimerEnabled = getManualSubmitTimerEnabled;
+    this.getManualSubmitTimeoutSec = getManualSubmitTimeoutSec;
+    this.getManualCompactionSubmitTimerEnabled = getManualCompactionSubmitTimerEnabled;
+    this.getManualCompactionSubmitTimeoutSec = getManualCompactionSubmitTimeoutSec;
+    this.getAutoCopyManualPrompt = getAutoCopyManualPrompt;
     this.runBrowserHelperOperation = runBrowserHelperOperation;
     this.verifyConnectorWithBrowserHelper = verifyConnectorWithBrowserHelper;
     this.surfaceId = randomBytes(24).toString("base64url");
@@ -705,7 +715,9 @@ class BrowserHost {
       interactionMode: "manual",
       manualState: "awaiting-user",
       manualSubmitTimeoutMs,
-      manualDeadlineAt: Date.now() + manualSubmitTimeoutMs,
+      manualDeadlineAt: typeof manualSubmitTimeoutMs === "number" && manualSubmitTimeoutMs > 0
+        ? Date.now() + manualSubmitTimeoutMs
+        : null,
       manualDeadlineTimer: null,
       manualWaiters: new Set(),
       manualTerminalWaiters: new Set(),
@@ -2236,9 +2248,16 @@ class BrowserHost {
       throw new Error(`Manual resume prompt must contain between 1 and ${MAX_MANUAL_PROMPT_CHARS} characters`);
     }
     if (typeof compaction !== "boolean") throw new Error("Manual compaction flag must be boolean");
-    const manualSubmitTimeoutMs = compaction
-      ? MANUAL_COMPACTION_SUBMIT_TIMEOUT_MS
-      : MANUAL_SUBMIT_TIMEOUT_MS;
+    const timerEnabled = compaction
+      ? this.getManualCompactionSubmitTimerEnabled?.() !== false
+      : this.getManualSubmitTimerEnabled?.() !== false;
+    const rawTimeoutSec = compaction
+      ? this.getManualCompactionSubmitTimeoutSec?.()
+      : this.getManualSubmitTimeoutSec?.();
+    const clampedTimeoutSec = typeof rawTimeoutSec === "number" && Number.isFinite(rawTimeoutSec)
+      ? Math.min(3600, Math.max(5, Math.round(rawTimeoutSec)))
+      : (compaction ? 120 : 60);
+    const manualSubmitTimeoutMs = timerEnabled ? clampedTimeoutSec * 1_000 : null;
     const completion = this.manualCompletionSignals.get(traceId);
     if (completion) {
       throw new Error(completion.helperPid === helperPid
@@ -2271,7 +2290,7 @@ class BrowserHost {
         error.code = "manual_turn_owner_lost";
         throw error;
       }
-      if (sameTrace.manualSubmitTimeoutMs !== manualSubmitTimeoutMs) {
+      if (typeof sameTrace.manualCompaction === "boolean" && sameTrace.manualCompaction !== compaction) {
         throw new Error(`Zero Risk turn ${traceId} was retried with a different compaction mode`);
       }
       const retryPrompt = sameTrace.manualConversationReused ? resumePrompt : prompt;
@@ -2306,15 +2325,20 @@ class BrowserHost {
       if (typeof resumePrompt !== "string" || !resumePrompt) {
         throw new Error("A retained Zero Risk conversation requires an incremental resume prompt");
       }
-      this.writeManualPrompt(resumePrompt);
+      if (this.getAutoCopyManualPrompt?.() !== false) {
+        this.writeManualPrompt(resumePrompt);
+      }
       tab.traceId = traceId;
       tab.helperPid = helperPid;
       tab.status = "running";
       tab.loading = false;
       tab.message = "Paste the copied prompt, add any images yourself because Zero Risk cannot transfer them, choose a model and effort, then press Sent";
       tab.manualState = "awaiting-user";
+      tab.manualCompaction = compaction;
       tab.manualSubmitTimeoutMs = manualSubmitTimeoutMs;
-      tab.manualDeadlineAt = Date.now() + manualSubmitTimeoutMs;
+      tab.manualDeadlineAt = typeof manualSubmitTimeoutMs === "number" && manualSubmitTimeoutMs > 0
+        ? Date.now() + manualSubmitTimeoutMs
+        : null;
       tab.prompt = resumePrompt;
       tab.promptDigest = manualPromptDigest(resumePrompt);
       tab.manualConversationReused = true;
@@ -2328,12 +2352,15 @@ class BrowserHost {
         prompt,
         manualSubmitTimeoutMs,
       );
-      try {
-        this.writeManualPrompt(prompt);
-      } catch (error) {
-        this.signalManualTerminal(tab, "failed");
-        this.removeTurnTab(tab, true);
-        throw error;
+      tab.manualCompaction = compaction;
+      if (this.getAutoCopyManualPrompt?.() !== false) {
+        try {
+          this.writeManualPrompt(prompt);
+        } catch (error) {
+          this.signalManualTerminal(tab, "failed");
+          this.removeTurnTab(tab, true);
+          throw error;
+        }
       }
     }
     this.armManualTurnDeadline(tab);
@@ -2350,7 +2377,7 @@ class BrowserHost {
     return {
       tabId: tab.id,
       reused: retained.length === 1,
-      deadlineAt: new Date(tab.manualDeadlineAt).toISOString(),
+      deadlineAt: tab.manualDeadlineAt ? new Date(tab.manualDeadlineAt).toISOString() : null,
       state: tab.manualState,
     };
   }
@@ -2414,7 +2441,9 @@ class BrowserHost {
       throw new Error("Manual prompt is no longer available");
     }
     this.writeManualPrompt(tab.prompt);
-    if (tab.manualState === "awaiting-user") {
+    if (tab.manualState === "awaiting-user"
+      && typeof tab.manualSubmitTimeoutMs === "number"
+      && tab.manualSubmitTimeoutMs > 0) {
       tab.manualDeadlineAt = Date.now() + tab.manualSubmitTimeoutMs;
       this.armManualTurnDeadline(tab);
       this.publishState?.(this.snapshot());

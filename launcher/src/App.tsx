@@ -1109,10 +1109,11 @@ function ManualTurnGuide({
     return () => window.clearInterval(timer);
   }, [tab.manualDeadlineAt, tab.manualState]);
   const deadline = tab.manualDeadlineAt ? Date.parse(tab.manualDeadlineAt) : Number.NaN;
-  const seconds = Number.isFinite(deadline) ? Math.max(0, Math.ceil((deadline - now) / 1_000)) : 0;
+  const hasDeadline = Number.isFinite(deadline);
+  const seconds = hasDeadline ? Math.max(0, Math.ceil((deadline - now) / 1_000)) : 0;
   const waiting = tab.manualState === "awaiting-user";
   const status = waiting
-    ? `${seconds} ${copy.manualPromptSeconds}`
+    ? (hasDeadline ? `${seconds} ${copy.manualPromptSeconds}` : null)
     : tab.manualState === "sent"
       ? copy.manualPromptSent
       : tab.manualState === "running"
@@ -1126,7 +1127,7 @@ function ManualTurnGuide({
         <strong>{waiting ? copy.manualPromptTitle : copy.manualPromptWaiting}</strong>
         {waiting ? <p>{copy.manualPromptInstruction}</p> : null}
       </div>
-      <span className="manual-turn-status">{status}</span>
+      {status ? <span className="manual-turn-status">{status}</span> : null}
       <div className="manual-turn-actions">
         <SecondaryButton onClick={onCancel}>{copy.manualPromptCancel}</SecondaryButton>
         <SecondaryButton disabled={!tab.canCopyPrompt} onClick={onCopy}>{copy.manualPromptCopy}</SecondaryButton>
@@ -1916,6 +1917,45 @@ function SettingsSurface({
               .catch((cause) => setError(messageOf(cause)))}
           />
         </SettingRow>
+        <SettingRow body={copy.manualSubmitTimerBody} label={copy.manualSubmitTimer}>
+          <ManualTimerControl
+            disabled={busy}
+            enabled={snapshot.state.manualSubmitTimerEnabled}
+            label={copy.manualSubmitTimer}
+            onToggle={(checked) => void api!.setPreference("manualSubmitTimerEnabled", checked)
+              .then(updateState)
+              .catch((cause) => setError(messageOf(cause)))}
+            onTimeoutCommit={(seconds) => void api!.setPreference("manualSubmitTimeoutSec", seconds)
+              .then(updateState)
+              .catch((cause) => setError(messageOf(cause)))}
+            timeoutSec={snapshot.state.manualSubmitTimeoutSec}
+            unit={copy.manualTimerSecondsUnit}
+          />
+        </SettingRow>
+        <SettingRow body={copy.manualCompactionSubmitTimerBody} label={copy.manualCompactionSubmitTimer}>
+          <ManualTimerControl
+            disabled={busy}
+            enabled={snapshot.state.manualCompactionSubmitTimerEnabled}
+            label={copy.manualCompactionSubmitTimer}
+            onToggle={(checked) => void api!.setPreference("manualCompactionSubmitTimerEnabled", checked)
+              .then(updateState)
+              .catch((cause) => setError(messageOf(cause)))}
+            onTimeoutCommit={(seconds) => void api!.setPreference("manualCompactionSubmitTimeoutSec", seconds)
+              .then(updateState)
+              .catch((cause) => setError(messageOf(cause)))}
+            timeoutSec={snapshot.state.manualCompactionSubmitTimeoutSec}
+            unit={copy.manualTimerSecondsUnit}
+          />
+        </SettingRow>
+        <SettingRow body={copy.autoCopyManualPromptBody} label={copy.autoCopyManualPrompt}>
+          <Switch
+            checked={snapshot.state.autoCopyManualPrompt}
+            disabled={busy}
+            onChange={(checked) => void api!.setPreference("autoCopyManualPrompt", checked)
+              .then(updateState)
+              .catch((cause) => setError(messageOf(cause)))}
+          />
+        </SettingRow>
         <SettingRow
           body={snapshot.state.browserInteractionMode === "manual"
             ? copy.manualBiggerContextUnavailable
@@ -2394,6 +2434,64 @@ function InteractionModePicker({
           <small>{copy.manualInteractionBody}</small>
         </span>
       </button>
+    </div>
+  );
+}
+
+function ManualTimerControl({
+  disabled,
+  enabled,
+  label,
+  onToggle,
+  onTimeoutCommit,
+  timeoutSec,
+  unit,
+}: {
+  disabled: boolean;
+  enabled: boolean;
+  label: string;
+  onToggle: (checked: boolean) => void;
+  onTimeoutCommit: (seconds: number) => void;
+  timeoutSec: number;
+  unit: string;
+}) {
+  const [draft, setDraft] = useState(String(timeoutSec));
+  useEffect(() => {
+    setDraft(String(timeoutSec));
+  }, [timeoutSec]);
+  const commit = () => {
+    const parsed = Number(draft.trim());
+    if (!Number.isFinite(parsed) || draft.trim() === "") {
+      setDraft(String(timeoutSec));
+      return;
+    }
+    const clamped = Math.min(3600, Math.max(5, Math.round(parsed)));
+    setDraft(String(clamped));
+    if (clamped !== timeoutSec) onTimeoutCommit(clamped);
+  };
+  return (
+    <div className="manual-timer-control">
+      <label className="manual-timer-input-wrap">
+        <input
+          aria-label={label}
+          className="manual-timer-input"
+          disabled={disabled || !enabled}
+          max={3600}
+          min={5}
+          onBlur={commit}
+          onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.currentTarget.blur();
+            }
+          }}
+          step={1}
+          type="number"
+          value={draft}
+        />
+        <span>{unit}</span>
+      </label>
+      <Switch checked={enabled} disabled={disabled} onChange={onToggle} />
     </div>
   );
 }

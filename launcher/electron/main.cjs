@@ -40,6 +40,7 @@ const { DEVELOPMENT_PROFILE, resolveLauncherProfile } = require("./profile.cjs")
 const { runtimeBundlePaths } = require("./runtime-command.cjs");
 const { createUpdateController } = require("./update.cjs");
 const {
+  clampManualTimeoutSec,
   createStateStore,
   nextSessionRefreshReminderAt,
   validateSidebarState,
@@ -1053,9 +1054,19 @@ function registerIpc({ logger, stateStore }) {
     return { state, credentialsRequired: false, targetMode: mode };
   });
   handle("launcher:set-preference", (_event, key, value) => {
-    const ordinary = key === "keepRunningOnClose" || key === "showBrowserDuringTurns";
-    if (!ordinary) throw new Error("Unknown preference");
-    return stateStore.update({ [key]: value === true });
+    const booleanKey = key === "keepRunningOnClose"
+      || key === "showBrowserDuringTurns"
+      || key === "manualSubmitTimerEnabled"
+      || key === "manualCompactionSubmitTimerEnabled"
+      || key === "autoCopyManualPrompt";
+    if (booleanKey) return stateStore.update({ [key]: value === true });
+    if (key === "manualSubmitTimeoutSec" || key === "manualCompactionSubmitTimeoutSec") {
+      if (typeof value !== "number" || !Number.isFinite(value)) {
+        throw new Error("Invalid preference value");
+      }
+      return stateStore.update({ [key]: clampManualTimeoutSec(value) });
+    }
+    throw new Error("Unknown preference");
   });
   handle("launcher:sidebar-state", (_event, value) => stateStore.update(validateSidebarState(value)));
   handle("launcher:logs", (_event, limit) => logger.recent(limit));
@@ -1272,6 +1283,11 @@ async function start() {
     showWindow: showMainWindow,
     getUseTemporaryChats: () => stateStore.read().useTemporaryChats,
     getBrowserInteractionMode: () => stateStore.read().browserInteractionMode,
+    getManualSubmitTimerEnabled: () => stateStore.read().manualSubmitTimerEnabled,
+    getManualSubmitTimeoutSec: () => stateStore.read().manualSubmitTimeoutSec,
+    getManualCompactionSubmitTimerEnabled: () => stateStore.read().manualCompactionSubmitTimerEnabled,
+    getManualCompactionSubmitTimeoutSec: () => stateStore.read().manualCompactionSubmitTimeoutSec,
+    getAutoCopyManualPrompt: () => stateStore.read().autoCopyManualPrompt,
   });
   await browserHost.ready();
   const updaterRuntimeRoot = runtimeRootProvider();

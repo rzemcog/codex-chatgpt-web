@@ -24,6 +24,11 @@ export interface LauncherState {
   experimentalFreshConversationPerTurn: boolean;
   useTemporaryChats: boolean;
   zeroRiskProEnabled: boolean;
+  manualSubmitTimerEnabled: boolean;
+  manualSubmitTimeoutSec: number;
+  manualCompactionSubmitTimerEnabled: boolean;
+  manualCompactionSubmitTimeoutSec: number;
+  autoCopyManualPrompt: boolean;
   sidebarOpen: boolean;
   sidebarWidth: number;
   browserSmokePassed?: boolean;
@@ -191,8 +196,17 @@ export interface LauncherApi {
     targetMode: BrowserInteractionMode;
   }>;
   setPreference(
-    key: "keepRunningOnClose" | "showBrowserDuringTurns",
+    key:
+      | "keepRunningOnClose"
+      | "showBrowserDuringTurns"
+      | "manualSubmitTimerEnabled"
+      | "manualCompactionSubmitTimerEnabled"
+      | "autoCopyManualPrompt",
     value: boolean,
+  ): Promise<LauncherState>;
+  setPreference(
+    key: "manualSubmitTimeoutSec" | "manualCompactionSubmitTimeoutSec",
+    value: number,
   ): Promise<LauncherState>;
   setSidebarState(state: { open: boolean; width: number }): Promise<LauncherState>;
   logs(limit?: number): Promise<LogRecord[]>;
