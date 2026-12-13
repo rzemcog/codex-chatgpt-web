@@ -1414,15 +1414,6 @@ function SetupSurface({
         </NoticeRow>
       ) : null}
 
-      <PromptProfilesSection
-        busy={busy}
-        copy={copy}
-        filePathHint={`${snapshot.profilePaths.coreHome}/prompt-profiles.json`}
-        setBusy={setBusy}
-        setError={setError}
-        updateState={updateState}
-      />
-
       <SectionHeading label="MCP" meta={manualInteraction ? copy.required : copy.optional} spaced />
       <button
         className="next-surface-row"
@@ -2446,7 +2437,7 @@ function SettingsSurface({
       <PromptProfilesSection
         busy={busy}
         copy={copy}
-        filePathHint={`${snapshot.profilePaths.coreHome}/prompt-profiles.json`}
+        filePathHint={`${snapshot.profilePaths?.coreHome ?? "~/.codex-chatgpt-web"}/prompt-profiles.json`}
         setBusy={setBusy}
         setError={setError}
         updateState={updateState}

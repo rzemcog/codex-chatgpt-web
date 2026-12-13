@@ -1949,13 +1949,13 @@ class BrowserHost {
       });
       cancellations.push(tab.expiryCancellation);
     }
-    const queue = this.ensureManualTurnQueue();
+    const queue = BrowserHost.prototype.ensureManualTurnQueue.call(this);
     for (let index = queue.length - 1; index >= 0; index -= 1) {
       const entry = queue[index];
       if (!processRunning(entry.helperPid)) {
         const reject = entry.reject;
-        this.removeManualTurnQueueEntry(entry);
-        this.rememberManualTerminal(entry.traceId, entry.helperPid, "failed");
+        BrowserHost.prototype.removeManualTurnQueueEntry.call(this, entry);
+        BrowserHost.prototype.rememberManualTerminal.call(this, entry.traceId, entry.helperPid, "failed");
         if (reject) {
           const error = new Error(
             `Zero Risk turn ${entry.traceId} lost its original runtime owner and cannot be resumed; start a new Codex turn`,
@@ -1965,7 +1965,7 @@ class BrowserHost {
         }
       }
     }
-    this.drainManualTurnQueue();
+    BrowserHost.prototype.drainManualTurnQueue.call(this);
     return Promise.all(cancellations);
   }
 
@@ -2629,12 +2629,12 @@ class BrowserHost {
   }
 
   drainManualTurnQueue() {
-    const queue = this.ensureManualTurnQueue();
+    const queue = BrowserHost.prototype.ensureManualTurnQueue.call(this);
     const now = Date.now();
     for (let index = queue.length - 1; index >= 0; index -= 1) {
       const entry = queue[index];
       if (!entry.resolve && entry.pendingReconnectUntil && now > entry.pendingReconnectUntil) {
-        this.removeManualTurnQueueEntry(entry);
+        BrowserHost.prototype.removeManualTurnQueueEntry.call(this, entry);
       }
     }
     while (queue.length > 0) {

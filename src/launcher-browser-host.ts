@@ -668,16 +668,6 @@ export async function cancelLauncherManualTurn(
   if (!response.ok) throwManualControlError(response, body);
 }
 
-export async function reportLauncherManualActivity(
-  descriptorPath: string,
-  owner: LauncherManualTurnOwner,
-  timeoutMs = LAUNCHER_TURN_HEARTBEAT_TIMEOUT_MS,
-): Promise<void> {
-  const descriptor = readLauncherBrowserHostDescriptor(descriptorPath);
-  const { response, body } = await launcherManualRequest(descriptor, "activity", owner, timeoutMs);
-  if (!response.ok) throwManualControlError(response, body);
-}
-
 export async function notifyLauncherTurn(
   descriptorPath: string,
   activity: LauncherTurnActivity,

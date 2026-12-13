@@ -331,6 +331,8 @@ interface ChatGptWebModelRouteBase {
   legacy?: boolean;
   /** Omission denotes an immutable route, including all pre-6.0 task identities. */
   supportedCodexEfforts?: readonly ChatGptWebCodexEffort[];
+  /** Optional prompt profile identifier for custom or compact prompt routes. */
+  promptProfileId?: string;
 }
 
 export interface ChatGptWebAutomaticModelRoute extends ChatGptWebModelRouteBase {

@@ -621,7 +621,7 @@ function registerIpc({ logger, stateStore }) {
     smokePassed: smokePassedThisSession || smokePassedForCurrentVersion(stateStore.read()),
     operation: lastOperation,
     update: updateController?.getState() ?? { status: "disabled" },
-    alertState: browserHost?.alertStateSnapshot() ?? { active: false, tabs: [] },
+    alertState: browserHost?.alertStateSnapshot?.() ?? { active: false, tabs: [] },
   }));
 
   handle("launcher:set-language", (_event, language) => {
@@ -1159,7 +1159,7 @@ function registerIpc({ logger, stateStore }) {
     const next = stateStore.update(validated);
     send("launcher:state-changed", next);
     if (mainWindow && !mainWindow.isDestroyed()) {
-      const alertState = browserHost?.alertStateSnapshot();
+      const alertState = browserHost?.alertStateSnapshot?.();
       mainWindow.flashFrame(next.manualAlertFlashFrame === true && alertState?.active === true);
     }
     return next;

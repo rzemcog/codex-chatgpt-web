@@ -3698,23 +3698,39 @@ function manualTurnFixture(overrides = {}) {
     getAutoCopyManualPrompt: () => true,
     snapshot() {
       return {
+        maxTabs: typeof this.maxBrowserTabs === "function" ? this.maxBrowserTabs() : 5,
         tabs: [...this.turnTabs.values()].map(tab => BrowserHost.prototype.tabSnapshot.call(this, tab)),
       };
     },
     showWindow() {},
     show() {},
     writeDescriptor() {},
-    createManualTurnTab(traceId, helperPid, conversationKey, prompt, manualSubmitTimeoutMs) {
+    createManualTurnTab(traceId, helperPid, conversationKey, prompt, manualSubmitTimeoutMs, turnKind = "initial") {
+      const maxTabs = typeof this.maxBrowserTabs === "function" ? this.maxBrowserTabs() : 5;
+      while (this.turnTabs.size >= maxTabs
+        && BrowserHost.prototype.evictOldestReclaimableTurnTab.call(this)) {
+        // Reclaim oldest terminal or retained tabs until within maxTabs or none remain.
+      }
+      if (this.turnTabs.size >= maxTabs) {
+        const error = new Error(
+          `ChatGPT Web already has ${maxTabs} browser tabs; close one before starting another turn to avoid excessive parallel traffic on the ChatGPT account`,
+        );
+        error.code = "browser_tabs_full";
+        throw error;
+      }
+      const ordinal = BrowserHost.prototype.allocateTurnTabOrdinal.call(this, maxTabs);
       const tab = {
-        id: `manual-${this.turnTabs.size + 1}`,
+        id: `manual-${ordinal}-${traceId}`,
+        ordinal,
         traceId,
         helperPid,
         conversationKey,
         interactionMode: "manual",
         status: "running",
         loading: false,
-        label: `ChatGPT ${this.turnTabs.size + 1}`,
+        label: `ChatGPT ${ordinal}`,
         manualState: "awaiting-user",
+        manualTurnKind: turnKind,
         manualSubmitTimeoutMs,
         manualDeadlineAt: typeof manualSubmitTimeoutMs === "number" && manualSubmitTimeoutMs > 0
           ? Date.now() + manualSubmitTimeoutMs
@@ -3734,6 +3750,7 @@ function manualTurnFixture(overrides = {}) {
       if (tab.manualDeadlineTimer) clearTimeout(tab.manualDeadlineTimer);
       tab.prompt = null;
       this.turnTabs.delete(tab.id);
+      this.drainManualTurnQueue?.();
     },
     ...overrides,
   });
@@ -4488,8 +4505,8 @@ test("custom maxBrowserTabs updates snapshot and safely allocates ordinals when 
   limit = 1;
   assert.equal(fixture.snapshot().maxTabs, 1);
   fixture.confirmManualSent(tab2.tabId);
-  fixture.markManualTurnStarted(tab2.traceId, process.pid);
-  fixture.endManualTurn(tab2.traceId, process.pid, "completed", false);
+  fixture.markManualTurnStarted("max_tabs_2", process.pid);
+  fixture.endManualTurn("max_tabs_2", process.pid, "completed", false);
   assert.throws(
     () => fixture.beginManualTurn("max_tabs_4", process.pid, "prompt 4"),
     /already has 1 browser tabs/,
@@ -4730,13 +4747,18 @@ test("manual alert state machine tracks turnKind, copy connect timeout, and mult
     lastAlertStateJson: null,
     window: { contentView: { removeChildView() {} } },
     view: null,
-    activeTraceId: null,
     syncPowerSaveBlocker() {},
     syncViewVisibility() {},
     showWindow() {},
     show() {},
     hide() {},
     publishState() {},
+    snapshot() {
+      return {
+        maxTabs: 5,
+        tabs: [...this.turnTabs.values()].map(tab => BrowserHost.prototype.tabSnapshot.call(this, tab)),
+      };
+    },
     writeDescriptor() {},
     createManualTurnTab(traceId, helperPid, conversationKey, prompt, manualSubmitTimeoutMs, turnKind = "initial") {
       nextTabNum += 1;

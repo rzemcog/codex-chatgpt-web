@@ -349,6 +349,7 @@ test("passkey buttons show launch progress, wait for Chrome, and preserve import
     element: (type, props, ...children) => ({ type, props: props ?? {}, children }),
     useState: value => { const index = cursor++; if (!(index in state)) state[index] = value;
       return [state[index], next => { state[index] = next; }]; },
+    useRef: value => ({ current: value }),
     useEffect() {}, messageOf: String, formatBrowserAddress: () => "chatgpt.com",
     api: {
       openPasskeyLogin: () => { opens++; return new Promise(resolve => { finishLogin = resolve; }); },
@@ -784,7 +785,7 @@ test("browser preference controls are translated, disabled in Zero Risk, and inv
     },
     messageOf: String, platformLabel: String,
   };
-  for (const name of ["ContentSurface", "SectionHeading", "SettingRow", "PrimaryButton", "SecondaryButton", "Switch", "InteractionModePicker", "LanguageMenu", "NoticeRow", "Icon", "DoctorSummary", "BrandMark"]) sandbox[name] = name;
+  for (const name of ["ContentSurface", "SectionHeading", "SettingRow", "PrimaryButton", "SecondaryButton", "Switch", "InteractionModePicker", "LanguageMenu", "NoticeRow", "Icon", "DoctorSummary", "BrandMark", "ManualTimerControl", "NumberPreferenceInput", "PromptProfilesSection"]) sandbox[name] = name;
   vm.runInNewContext(transpile(settings, "settings.tsx") + "\nrender = SettingsSurface;", Object.assign(sandbox, { render }));
   render = sandbox.render;
   const visit = tree => Array.isArray(tree) ? tree.flatMap(visit) : tree && typeof tree === "object"
@@ -838,6 +839,7 @@ test("approval notices are visible outside Browser and open the exact waiting ta
     window: { matchMedia: () => ({ matches: false }) }, COMPACT_SIDEBAR_QUERY: "fixture",
     useLimits: () => ({}), limitsCopyFor: () => ({}), browserTabTitleFromTitle: title => title,
     motion: { main: "main", aside: "aside", div: "div" },
+    AlertSoundEngine: class { sync() {} dispose() {} test() {} },
     messageOf: String,
     api: {
       selectBrowserTab: async id => { calls.push(["select", id]); },
@@ -846,6 +848,7 @@ test("approval notices are visible outside Browser and open the exact waiting ta
     },
   };
   for (const name of new Set([...shell.matchAll(/<([A-Z][A-Za-z]+)/g)].map(match => match[1]))) sandbox[name] = name;
+  sandbox.AlertSoundEngine = class { sync() {} dispose() {} test() {} };
   vm.runInNewContext(ts.transpileModule(shell, { compilerOptions: {
     target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: "element",
   }, fileName: "shell.tsx" }).outputText + "\nrender = LauncherShell;", sandbox);
@@ -931,7 +934,7 @@ test("plugin name editor fixes Codex and edits Native2 before asking to reconfig
     useEffect() {}, messageOf: String, platformLabel: String,
     api: { setConnectorNameSuffix: async suffix => { submitted = suffix; return { mcpSetupComplete: false }; } },
   };
-  for (const name of ["ContentSurface", "SectionHeading", "SettingRow", "PrimaryButton", "SecondaryButton", "Switch", "InteractionModePicker", "LanguageMenu", "NoticeRow", "Icon", "DoctorSummary", "BrandMark"]) sandbox[name] = name;
+  for (const name of ["ContentSurface", "SectionHeading", "SettingRow", "PrimaryButton", "SecondaryButton", "Switch", "InteractionModePicker", "LanguageMenu", "NoticeRow", "Icon", "DoctorSummary", "BrandMark", "ManualTimerControl", "NumberPreferenceInput", "PromptProfilesSection"]) sandbox[name] = name;
   const settings = appSource.slice(appSource.indexOf("function SettingsSurface("), appSource.indexOf("function ContentSurface("));
   vm.runInNewContext(transpile(settings, "settings.tsx") + "\nrender = SettingsSurface;", sandbox);
   const visit = tree => Array.isArray(tree) ? tree.flatMap(visit) : tree && typeof tree === "object"

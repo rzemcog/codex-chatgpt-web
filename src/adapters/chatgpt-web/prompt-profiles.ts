@@ -43,7 +43,7 @@ export const COMPACT_PROMPT_PROFILE: PromptProfile = {
   id: "compact",
   name: "Compact",
   baseProfile: "compact",
-  exposeAsModel: true,
+  exposeAsModel: false,
   slimResumePrompt: true,
   slimCompactionPrompt: true,
   builtIn: true,

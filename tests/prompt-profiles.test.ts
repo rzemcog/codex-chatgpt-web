@@ -83,7 +83,7 @@ describe("prompt profiles", () => {
     });
     expect(getDefaultPromptProfileId()).toBe("my-fast");
     expect(resolveActiveMcpInstructions()).toBe("Use request_id directly.");
-    expect(listExposedModelPromptProfiles().map(p => p.id)).toEqual(["compact", "my-fast"]);
+    expect(listExposedModelPromptProfiles().map(p => p.id)).toEqual(["my-fast"]);
 
     savePromptProfilesConfig({
       version: 1,
@@ -187,9 +187,11 @@ describe("prompt profiles", () => {
     };
     const slugs = availableChatGptWebModelRoutes(manualConfig).map(r => r.slug);
     expect(slugs).toContain("chatgpt-web/zero-risk");
-    expect(slugs).toContain("chatgpt-web/zero-risk/compact");
     expect(slugs).toContain("chatgpt-web/zero-risk/terse");
     expect(slugs).not.toContain("chatgpt-web/zero-risk/hidden-profile");
+
+    const compactRoute = requireChatGptWebModelRoute("chatgpt-web/zero-risk/compact", manualConfig);
+    expect(compactRoute.promptProfileId).toBe("compact");
 
     const parsedTerse = makeRequest("chatgpt-web/zero-risk/terse");
     const route = routeChatGptWebRequest(parsedTerse, manualConfig);
