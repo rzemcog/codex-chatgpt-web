@@ -4,6 +4,12 @@ const { writePrivateFileAtomic } = require("./atomic-file.cjs");
 const SIDEBAR_MIN_WIDTH = 240;
 const SIDEBAR_MAX_WIDTH = 420;
 const SESSION_REFRESH_REMINDER_INTERVAL_MS = 48 * 60 * 60 * 1000;
+const MANUAL_ALERT_SOUND_PRESETS = new Set(["chime", "double-beep", "bell", "pulse", "custom"]);
+const MANUAL_ALERT_MODES = new Set(["once", "repeat", "continuous"]);
+const MANUAL_ALERT_REPEAT_MIN_SEC = 2;
+const MANUAL_ALERT_REPEAT_MAX_SEC = 300;
+const MANUAL_ALERT_CONNECT_TIMEOUT_MIN_SEC = 5;
+const MANUAL_ALERT_CONNECT_TIMEOUT_MAX_SEC = 300;
 
 const DEFAULT_STATE = Object.freeze({
   version: 1,
@@ -28,6 +34,18 @@ const DEFAULT_STATE = Object.freeze({
   sidebarWidth: 252,
   mcpGuideStep: 0,
   sessionRefreshReminderAt: null,
+  manualAlertsEnabled: false,
+  manualAlertOnInitial: false,
+  manualAlertOnCompaction: true,
+  manualAlertOnPostCompaction: true,
+  manualAlertOnRetained: true,
+  manualAlertSoundPreset: "chime",
+  manualAlertCustomSoundPath: null,
+  manualAlertMode: "repeat",
+  manualAlertRepeatIntervalSec: 10,
+  manualAlertConnectTimeoutSec: 20,
+  manualAlertOsNotification: true,
+  manualAlertFlashFrame: false,
 });
 
 function nextSessionRefreshReminderAt(now = Date.now()) {
@@ -61,6 +79,13 @@ function readState(filePath) {
       "zeroRiskProEnabled",
       "browserSmokePassed",
       "sidebarOpen",
+      "manualAlertsEnabled",
+      "manualAlertOnInitial",
+      "manualAlertOnCompaction",
+      "manualAlertOnPostCompaction",
+      "manualAlertOnRetained",
+      "manualAlertOsNotification",
+      "manualAlertFlashFrame",
     ]) {
       if (typeof state[key] !== "boolean") state[key] = DEFAULT_STATE[key];
     }
@@ -88,6 +113,30 @@ function readState(filePath) {
         || !Number.isFinite(Date.parse(state.sessionRefreshReminderAt)))) {
       state.sessionRefreshReminderAt = DEFAULT_STATE.sessionRefreshReminderAt;
     }
+    if (!MANUAL_ALERT_SOUND_PRESETS.has(state.manualAlertSoundPreset)) {
+      state.manualAlertSoundPreset = DEFAULT_STATE.manualAlertSoundPreset;
+    }
+    if (state.manualAlertCustomSoundPath !== null
+      && (typeof state.manualAlertCustomSoundPath !== "string"
+        || state.manualAlertCustomSoundPath.length === 0
+        || state.manualAlertCustomSoundPath.length > 2048)) {
+      state.manualAlertCustomSoundPath = DEFAULT_STATE.manualAlertCustomSoundPath;
+    }
+    if (!MANUAL_ALERT_MODES.has(state.manualAlertMode)) {
+      state.manualAlertMode = DEFAULT_STATE.manualAlertMode;
+    }
+    state.manualAlertRepeatIntervalSec = clampInt(
+      state.manualAlertRepeatIntervalSec,
+      MANUAL_ALERT_REPEAT_MIN_SEC,
+      MANUAL_ALERT_REPEAT_MAX_SEC,
+      DEFAULT_STATE.manualAlertRepeatIntervalSec,
+    );
+    state.manualAlertConnectTimeoutSec = clampInt(
+      state.manualAlertConnectTimeoutSec,
+      MANUAL_ALERT_CONNECT_TIMEOUT_MIN_SEC,
+      MANUAL_ALERT_CONNECT_TIMEOUT_MAX_SEC,
+      DEFAULT_STATE.manualAlertConnectTimeoutSec,
+    );
     for (const key of [
       "coreSetupComplete",
       "codexCatalogVerified",
@@ -105,6 +154,74 @@ function readState(filePath) {
 
 function writeState(filePath, state) {
   writePrivateFileAtomic(filePath, `${JSON.stringify(state, null, 2)}\n`);
+}
+
+function clampInt(value, min, max, fallback) {
+  if (!Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+function validateManualAlertSettingsPatch(patch) {
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
+    throw new Error("Manual alert settings patch is invalid");
+  }
+  const next = {};
+  for (const key of [
+    "manualAlertsEnabled",
+    "manualAlertOnInitial",
+    "manualAlertOnCompaction",
+    "manualAlertOnPostCompaction",
+    "manualAlertOnRetained",
+    "manualAlertOsNotification",
+    "manualAlertFlashFrame",
+  ]) {
+    if (Object.hasOwn(patch, key)) {
+      if (typeof patch[key] !== "boolean") throw new Error(`${key} must be a boolean`);
+      next[key] = patch[key];
+    }
+  }
+  if (Object.hasOwn(patch, "manualAlertSoundPreset")) {
+    if (!MANUAL_ALERT_SOUND_PRESETS.has(patch.manualAlertSoundPreset)) {
+      throw new Error("Invalid manual alert sound preset");
+    }
+    next.manualAlertSoundPreset = patch.manualAlertSoundPreset;
+  }
+  if (Object.hasOwn(patch, "manualAlertCustomSoundPath")) {
+    const p = patch.manualAlertCustomSoundPath;
+    if (p !== null && (typeof p !== "string" || p.length === 0 || p.length > 2048)) {
+      throw new Error("Invalid manual alert custom sound path");
+    }
+    next.manualAlertCustomSoundPath = p;
+  }
+  if (Object.hasOwn(patch, "manualAlertMode")) {
+    if (!MANUAL_ALERT_MODES.has(patch.manualAlertMode)) {
+      throw new Error("Invalid manual alert mode");
+    }
+    next.manualAlertMode = patch.manualAlertMode;
+  }
+  if (Object.hasOwn(patch, "manualAlertRepeatIntervalSec")) {
+    if (!Number.isFinite(patch.manualAlertRepeatIntervalSec)) {
+      throw new Error("Invalid manual alert repeat interval");
+    }
+    next.manualAlertRepeatIntervalSec = clampInt(
+      patch.manualAlertRepeatIntervalSec,
+      MANUAL_ALERT_REPEAT_MIN_SEC,
+      MANUAL_ALERT_REPEAT_MAX_SEC,
+      DEFAULT_STATE.manualAlertRepeatIntervalSec,
+    );
+  }
+  if (Object.hasOwn(patch, "manualAlertConnectTimeoutSec")) {
+    if (!Number.isFinite(patch.manualAlertConnectTimeoutSec)) {
+      throw new Error("Invalid manual alert connect timeout");
+    }
+    next.manualAlertConnectTimeoutSec = clampInt(
+      patch.manualAlertConnectTimeoutSec,
+      MANUAL_ALERT_CONNECT_TIMEOUT_MIN_SEC,
+      MANUAL_ALERT_CONNECT_TIMEOUT_MAX_SEC,
+      DEFAULT_STATE.manualAlertConnectTimeoutSec,
+    );
+  }
+  return next;
 }
 
 function validateSidebarState(value) {
@@ -133,10 +250,15 @@ function createStateStore(filePath) {
 }
 
 module.exports = {
+  MANUAL_ALERT_CONNECT_TIMEOUT_MAX_SEC,
+  MANUAL_ALERT_CONNECT_TIMEOUT_MIN_SEC,
+  MANUAL_ALERT_REPEAT_MAX_SEC,
+  MANUAL_ALERT_REPEAT_MIN_SEC,
   SESSION_REFRESH_REMINDER_INTERVAL_MS,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
   createStateStore,
   nextSessionRefreshReminderAt,
+  validateManualAlertSettingsPatch,
   validateSidebarState,
 };

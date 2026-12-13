@@ -339,6 +339,18 @@ class BrowserHost {
     clipboardApi = clipboard,
     getBrowserInteractionMode = () => "automatic",
     getUseTemporaryChats = () => true,
+    getManualAlertSettings = () => ({
+      manualAlertsEnabled: false,
+      manualAlertOnInitial: false,
+      manualAlertOnCompaction: true,
+      manualAlertOnPostCompaction: true,
+      manualAlertOnRetained: true,
+      manualAlertConnectTimeoutSec: 20,
+      manualAlertOsNotification: true,
+      manualAlertFlashFrame: false,
+    }),
+    publishAlertState = null,
+    notifyManualAlert = null,
   }) {
     if (typeof getConnectorName !== "function") {
       throw new Error("Browser host connector-name resolver is unavailable");
@@ -369,6 +381,10 @@ class BrowserHost {
     this.clipboard = clipboardApi;
     this.getBrowserInteractionMode = getBrowserInteractionMode;
     this.getUseTemporaryChats = getUseTemporaryChats;
+    this.getManualAlertSettings = getManualAlertSettings;
+    this.publishAlertState = publishAlertState;
+    this.notifyManualAlert = notifyManualAlert;
+    this.lastAlertStateJson = null;
     this.runBrowserHelperOperation = runBrowserHelperOperation;
     this.verifyConnectorWithBrowserHelper = verifyConnectorWithBrowserHelper;
     this.surfaceId = randomBytes(24).toString("base64url");
@@ -563,9 +579,12 @@ class BrowserHost {
       Object.assign(snapshot, {
         interactionMode: "manual",
         manualState: tab.manualState,
+        manualTurnKind: tab.manualTurnKind || "initial",
         ...(tab.manualDeadlineAt ? { manualDeadlineAt: new Date(tab.manualDeadlineAt).toISOString() } : {}),
         canCopyPrompt: typeof tab.prompt === "string" && tab.prompt.length > 0,
         canConfirmSent: tab.manualState === "awaiting-user",
+        alertNeedsAttention: tab.alertNeedsAttention === true,
+        alertConnectWarning: tab.alertConnectWarning === true,
       });
     }
     return snapshot;
@@ -665,7 +684,7 @@ class BrowserHost {
     }
   }
 
-  createManualTurnTab(traceId, helperPid, conversationKey, prompt, manualSubmitTimeoutMs) {
+  createManualTurnTab(traceId, helperPid, conversationKey, prompt, manualSubmitTimeoutMs, turnKind = "initial") {
     if (this.turnTabs.size >= MAX_BROWSER_TABS
       && !BrowserHost.prototype.evictOldestReclaimableTurnTab.call(this)) {
       throw new Error(
@@ -704,9 +723,13 @@ class BrowserHost {
       message: "Paste the copied prompt, add any images yourself because Zero Risk cannot transfer them, choose a model and effort, then press Sent",
       interactionMode: "manual",
       manualState: "awaiting-user",
+      manualTurnKind: turnKind,
       manualSubmitTimeoutMs,
       manualDeadlineAt: Date.now() + manualSubmitTimeoutMs,
       manualDeadlineTimer: null,
+      alertNeedsAttention: false,
+      alertConnectWarning: false,
+      alertConnectTimer: null,
       manualWaiters: new Set(),
       manualTerminalWaiters: new Set(),
       manualTerminalResolutionSuppressed: false,
@@ -1827,6 +1850,7 @@ class BrowserHost {
     if (this.turnTabs.get(tab.id) !== tab) return;
     this.turnTabs.delete(tab.id);
     if (tab.interactionMode === "manual") {
+      this.clearTabAlertState(tab);
       if (tab.manualDeadlineTimer) clearTimeout(tab.manualDeadlineTimer);
       tab.manualDeadlineTimer = null;
       tab.manualDeadlineAt = null;
@@ -1861,6 +1885,7 @@ class BrowserHost {
       }
     }
     this.syncViewVisibility();
+    this.syncAlertState();
     this.publishState?.(this.snapshot());
     this.writeDescriptor();
   }
@@ -2176,8 +2201,60 @@ class BrowserHost {
     }
   }
 
+  shouldAlertForTurnKind(turnKind, settings) {
+    if (!settings?.manualAlertsEnabled) return false;
+    switch (turnKind) {
+      case "initial":
+        return settings.manualAlertOnInitial === true;
+      case "compaction":
+        return settings.manualAlertOnCompaction === true;
+      case "post-compaction":
+        return settings.manualAlertOnPostCompaction === true;
+      case "retained":
+        return settings.manualAlertOnRetained === true;
+      default:
+        return false;
+    }
+  }
+
+  clearTabAlertState(tab) {
+    if (!tab) return;
+    if (tab.alertConnectTimer) clearTimeout(tab.alertConnectTimer);
+    tab.alertConnectTimer = null;
+    tab.alertNeedsAttention = false;
+    tab.alertConnectWarning = false;
+  }
+
+  alertStateSnapshot() {
+    const tabs = [];
+    for (const tab of this.turnTabs.values()) {
+      if (tab.interactionMode === "manual" && tab.alertNeedsAttention === true) {
+        tabs.push({
+          tabId: tab.id,
+          title: tab.label,
+          turnKind: tab.manualTurnKind || "initial",
+          connectWarning: tab.alertConnectWarning === true,
+        });
+      }
+    }
+    return {
+      active: tabs.length > 0,
+      tabs,
+    };
+  }
+
+  syncAlertState() {
+    const next = this.alertStateSnapshot();
+    const serialized = JSON.stringify(next);
+    if (serialized === this.lastAlertStateJson) return next;
+    this.lastAlertStateJson = serialized;
+    this.publishAlertState?.(next);
+    return next;
+  }
+
   signalManualTerminal(tab, status) {
     if (tab.interactionMode !== "manual") return;
+    this.clearTabAlertState(tab);
     if (tab.manualDeadlineTimer) clearTimeout(tab.manualDeadlineTimer);
     tab.manualDeadlineTimer = null;
     tab.manualDeadlineAt = null;
@@ -2190,6 +2267,7 @@ class BrowserHost {
     tab.manualWaiters?.clear();
     for (const resolve of tab.manualTerminalWaiters || []) resolve({ status });
     tab.manualTerminalWaiters?.clear();
+    this.syncAlertState();
   }
 
   armManualTurnDeadline(tab) {
@@ -2222,7 +2300,7 @@ class BrowserHost {
     this.clipboard.writeText(prompt);
   }
 
-  beginManualTurn(traceId, helperPid, prompt, conversationKey, resumePrompt, compaction = false) {
+  beginManualTurn(traceId, helperPid, prompt, conversationKey, resumePrompt, compaction = false, turnKind = undefined) {
     if (this.manualOperation) {
       throw new Error(`ChatGPT browser is busy with ${this.manualOperation}`);
     }
@@ -2236,6 +2314,10 @@ class BrowserHost {
       throw new Error(`Manual resume prompt must contain between 1 and ${MAX_MANUAL_PROMPT_CHARS} characters`);
     }
     if (typeof compaction !== "boolean") throw new Error("Manual compaction flag must be boolean");
+    if (turnKind !== undefined
+      && !["initial", "compaction", "post-compaction", "retained"].includes(turnKind)) {
+      throw new Error("Manual turn kind is invalid");
+    }
     const manualSubmitTimeoutMs = compaction
       ? MANUAL_COMPACTION_SUBMIT_TIMEOUT_MS
       : MANUAL_SUBMIT_TIMEOUT_MS;
@@ -2301,18 +2383,23 @@ class BrowserHost {
     if (retained.length > 1) {
       throw new Error(`Manual ChatGPT conversation ${conversationKey} owns multiple browser tabs`);
     }
+    const effectiveTurnKind = retained.length === 1
+      ? "retained"
+      : (turnKind ?? (compaction ? "compaction" : "initial"));
     let tab = retained[0];
     if (tab) {
       if (typeof resumePrompt !== "string" || !resumePrompt) {
         throw new Error("A retained Zero Risk conversation requires an incremental resume prompt");
       }
       this.writeManualPrompt(resumePrompt);
+      this.clearTabAlertState(tab);
       tab.traceId = traceId;
       tab.helperPid = helperPid;
       tab.status = "running";
       tab.loading = false;
       tab.message = "Paste the copied prompt, add any images yourself because Zero Risk cannot transfer them, choose a model and effort, then press Sent";
       tab.manualState = "awaiting-user";
+      tab.manualTurnKind = effectiveTurnKind;
       tab.manualSubmitTimeoutMs = manualSubmitTimeoutMs;
       tab.manualDeadlineAt = Date.now() + manualSubmitTimeoutMs;
       tab.prompt = resumePrompt;
@@ -2327,6 +2414,7 @@ class BrowserHost {
         conversationKey,
         prompt,
         manualSubmitTimeoutMs,
+        effectiveTurnKind,
       );
       try {
         this.writeManualPrompt(prompt);
@@ -2336,11 +2424,22 @@ class BrowserHost {
         throw error;
       }
     }
+    const alertSettings = this.getManualAlertSettings?.();
+    if (this.shouldAlertForTurnKind(effectiveTurnKind, alertSettings)) {
+      tab.alertNeedsAttention = true;
+      this.notifyManualAlert?.({
+        tabId: tab.id,
+        title: tab.label,
+        turnKind: effectiveTurnKind,
+        connectWarning: false,
+      });
+    }
     this.armManualTurnDeadline(tab);
     this.selectedTabId = tab.id;
     this.showWindow();
     this.show();
     this.publishState?.(this.snapshot());
+    this.syncAlertState();
     this.writeDescriptor();
     this.logger.info("browser.manual_turn_started", {
       tabId: tab.id,
@@ -2414,11 +2513,39 @@ class BrowserHost {
       throw new Error("Manual prompt is no longer available");
     }
     this.writeManualPrompt(tab.prompt);
+    if (tab.alertConnectTimer) clearTimeout(tab.alertConnectTimer);
+    tab.alertConnectTimer = null;
+    tab.alertNeedsAttention = false;
+    tab.alertConnectWarning = false;
+    if (tab.manualState === "awaiting-user" || tab.manualState === "sent") {
+      const alertSettings = this.getManualAlertSettings?.();
+      if (alertSettings?.manualAlertsEnabled) {
+        const rawSec = Number(alertSettings.manualAlertConnectTimeoutSec);
+        const timeoutSec = Number.isFinite(rawSec) ? Math.min(300, Math.max(5, Math.round(rawSec))) : 20;
+        tab.alertConnectTimer = setTimeout(() => {
+          tab.alertConnectTimer = null;
+          if (this.turnTabs.get(tab.id) !== tab) return;
+          if (tab.manualState !== "awaiting-user" && tab.manualState !== "sent") return;
+          tab.alertConnectWarning = true;
+          tab.alertNeedsAttention = true;
+          this.notifyManualAlert?.({
+            tabId: tab.id,
+            title: tab.label,
+            turnKind: tab.manualTurnKind || "initial",
+            connectWarning: true,
+          });
+          this.publishState?.(this.snapshot());
+          this.syncAlertState();
+        }, timeoutSec * 1_000);
+        tab.alertConnectTimer.unref?.();
+      }
+    }
     if (tab.manualState === "awaiting-user") {
       tab.manualDeadlineAt = Date.now() + tab.manualSubmitTimeoutMs;
       this.armManualTurnDeadline(tab);
-      this.publishState?.(this.snapshot());
     }
+    this.publishState?.(this.snapshot());
+    this.syncAlertState();
     this.logger.info("browser.manual_prompt_copied", { tabId: tab.id, traceId: tab.traceId });
     return this.snapshot();
   }
@@ -2457,12 +2584,14 @@ class BrowserHost {
     if (tab.manualDeadlineTimer) clearTimeout(tab.manualDeadlineTimer);
     tab.manualDeadlineTimer = null;
     tab.manualDeadlineAt = null;
+    this.clearTabAlertState(tab);
     tab.manualState = "running";
     tab.prompt = null;
     // Retain the digest: repeated start requests must still validate the same prompt.
     tab.message = "ChatGPT is working through the Codex harness";
     tab.lastHeartbeatAt = Date.now();
     this.publishState?.(this.snapshot());
+    this.syncAlertState();
     return this.snapshot();
   }
 
@@ -2486,6 +2615,7 @@ class BrowserHost {
       if (tab.manualDeadlineTimer) clearTimeout(tab.manualDeadlineTimer);
       tab.manualDeadlineTimer = null;
       tab.manualDeadlineAt = null;
+      this.clearTabAlertState(tab);
       tab.prompt = null;
       tab.promptDigest = null;
       tab.manualState = "completed";
@@ -2496,6 +2626,7 @@ class BrowserHost {
       this.rememberManualCompletion(traceId, helperPid);
       this.logger.info("browser.manual_turn_completed", { tabId: tab.id, traceId, status: "completed", retained: true });
       this.publishState?.(this.snapshot());
+      this.syncAlertState();
       return { cancelledByUser: false };
     }
     const cancelledByUser = this.manualTerminalSignals.get(traceId)?.status === "cancelled";

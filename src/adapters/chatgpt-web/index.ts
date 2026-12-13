@@ -14,6 +14,7 @@ import {
   waitForLauncherManualSent,
   waitForLauncherManualTerminal,
   type LauncherManualTurnEnd,
+  type LauncherManualTurnKind,
   type LauncherManualTurnOwner,
   type LauncherManualTurnStart,
 } from "../../launcher-browser-host";
@@ -47,6 +48,7 @@ import {
 } from "./compaction-handoff";
 import {
   chatGptConversationKey,
+  hasCompactionEpoch,
   retainedConversationResumeRequest,
 } from "./conversation-key";
 
@@ -612,12 +614,20 @@ export function createChatGptWebAdapter(
               text: "> **Action required in Zero Risk**\n>\n> Open the launcher, copy and paste the prompt into ChatGPT, add any images yourself because Zero Risk cannot transfer them, select the plugin shown in the launcher and the model you want, send the prompt, then confirm it was sent in the launcher.",
             });
           }
+          const manualTurnKind: LauncherManualTurnKind = parsed._compactionRequest
+            ? "compaction"
+            : hasCompactionEpoch(checkpointInput.parsed)
+              ? "post-compaction"
+              : checkpointInput.parsed.context.messages.some(message => message.role === "assistant")
+                ? "retained"
+                : "initial";
           await zeroRiskManualControl.start(retainedLauncherDescriptor, {
             ...owner,
             prompt: compiled.text,
             ...(resumeCompiled ? { resumePrompt: resumeCompiled.text } : {}),
             ...(conversationKey ? { conversationKey } : {}),
             ...(parsed._compactionRequest ? { compaction: true as const } : {}),
+            turnKind: manualTurnKind,
           });
           launcherStarted = true;
           await zeroRiskManualControl.waitSent(retainedLauncherDescriptor, owner, {

@@ -14,6 +14,7 @@ const {
   Menu,
   nativeImage,
   nativeTheme,
+  Notification,
   screen,
   session,
   shell,
@@ -42,6 +43,7 @@ const { createUpdateController } = require("./update.cjs");
 const {
   createStateStore,
   nextSessionRefreshReminderAt,
+  validateManualAlertSettingsPatch,
   validateSidebarState,
 } = require("./state.cjs");
 const {
@@ -612,6 +614,7 @@ function registerIpc({ logger, stateStore }) {
     smokePassed: smokePassedThisSession || smokePassedForCurrentVersion(stateStore.read()),
     operation: lastOperation,
     update: updateController?.getState() ?? { status: "disabled" },
+    alertState: browserHost?.alertStateSnapshot() ?? { active: false, tabs: [] },
   }));
 
   handle("launcher:set-language", (_event, language) => {
@@ -1057,6 +1060,44 @@ function registerIpc({ logger, stateStore }) {
     if (!ordinary) throw new Error("Unknown preference");
     return stateStore.update({ [key]: value === true });
   });
+  handle("launcher:set-manual-alert-settings", (_event, patch) => {
+    const validated = validateManualAlertSettingsPatch(patch);
+    const next = stateStore.update(validated);
+    send("launcher:state-changed", next);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      const alertState = browserHost?.alertStateSnapshot();
+      mainWindow.flashFrame(next.manualAlertFlashFrame === true && alertState?.active === true);
+    }
+    return next;
+  });
+  handle("launcher:pick-alert-sound", async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      properties: ["openFile"],
+      filters: [{ name: "Audio", extensions: ["wav", "mp3", "ogg", "m4a"] }],
+    });
+    if (result.canceled || !result.filePaths[0]) return null;
+    return result.filePaths[0];
+  });
+  handle("launcher:read-alert-sound", async (_event, filePath) => {
+    if (typeof filePath !== "string" || !filePath.trim()) return null;
+    const ext = path.extname(filePath).toLowerCase();
+    const mimeByExt = {
+      ".wav": "audio/wav",
+      ".mp3": "audio/mpeg",
+      ".ogg": "audio/ogg",
+      ".m4a": "audio/mp4",
+    };
+    const mimeType = mimeByExt[ext];
+    if (!mimeType) return null;
+    try {
+      const stat = await fs.promises.stat(filePath);
+      if (!stat.isFile() || stat.size > 10 * 1024 * 1024) return null;
+      const data = await fs.promises.readFile(filePath);
+      return { dataBase64: data.toString("base64"), mimeType };
+    } catch {
+      return null;
+    }
+  });
   handle("launcher:sidebar-state", (_event, value) => stateStore.update(validateSidebarState(value)));
   handle("launcher:logs", (_event, limit) => logger.recent(limit));
   handle("launcher:export-logs", async () => {
@@ -1163,6 +1204,7 @@ async function start() {
   if (process.platform === "linux") {
     app.commandLine.appendSwitch("class", IS_DEV_PROFILE ? "codex-web-gpt-dev" : "codex-web-gpt");
   }
+  app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
   app.commandLine.appendSwitch("remote-debugging-address", "127.0.0.1");
   app.commandLine.appendSwitch("remote-debugging-port", String(cdpPort));
 
@@ -1272,6 +1314,39 @@ async function start() {
     showWindow: showMainWindow,
     getUseTemporaryChats: () => stateStore.read().useTemporaryChats,
     getBrowserInteractionMode: () => stateStore.read().browserInteractionMode,
+    getManualAlertSettings: () => stateStore.read(),
+    publishAlertState: (alertState) => {
+      send("launcher:alert-state", alertState);
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        const flash = stateStore.read().manualAlertFlashFrame === true;
+        mainWindow.flashFrame(flash && alertState.active);
+      }
+    },
+    notifyManualAlert: (info) => {
+      const settings = stateStore.read();
+      if (!settings.manualAlertsEnabled || !settings.manualAlertOsNotification) return;
+      if (typeof Notification?.isSupported === "function" && !Notification.isSupported()) return;
+      const turnLabel = info.connectWarning
+        ? "Prompt was not connected in ChatGPT"
+        : info.turnKind === "compaction"
+          ? "Compaction turn needs attention"
+          : info.turnKind === "post-compaction"
+            ? "Post-compaction turn needs attention"
+            : info.turnKind === "retained"
+              ? "Retained turn needs attention"
+              : "New turn needs attention";
+      const notification = new Notification({
+        title: `Codex Web GPT — ${info.title}`,
+        body: turnLabel,
+      });
+      notification.on("click", () => {
+        showMainWindow();
+        if (info.tabId) {
+          try { browserHost?.selectTab(info.tabId); } catch {}
+        }
+      });
+      notification.show();
+    },
   });
   await browserHost.ready();
   const updaterRuntimeRoot = runtimeRootProvider();

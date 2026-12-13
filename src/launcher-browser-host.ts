@@ -427,6 +427,8 @@ export interface LauncherManualTurnOwner {
   helperPid: number;
 }
 
+export type LauncherManualTurnKind = "initial" | "compaction" | "post-compaction" | "retained";
+
 export interface LauncherManualTurnStart extends LauncherManualTurnOwner {
   prompt: string;
   /** Used only when the exact retained ChatGPT conversation already owns the accumulated history. */
@@ -434,6 +436,7 @@ export interface LauncherManualTurnStart extends LauncherManualTurnOwner {
   conversationKey?: string;
   /** Gives a manual context handoff enough time without widening ordinary Zero Risk turns. */
   compaction?: true;
+  turnKind?: LauncherManualTurnKind;
 }
 
 export interface LauncherManualTurnLease {

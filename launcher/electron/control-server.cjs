@@ -209,6 +209,10 @@ class BrowserControlServer {
           if (body.compaction !== undefined && body.compaction !== true) {
             throw new Error("manual compaction flag is invalid");
           }
+          if (body.turnKind !== undefined
+            && !["initial", "compaction", "post-compaction", "retained"].includes(body.turnKind)) {
+            throw new Error("manual turn kind is invalid");
+          }
           const lease = host.beginManualTurn(
             body.traceId,
             body.helperPid,
@@ -216,6 +220,7 @@ class BrowserControlServer {
             body.conversationKey,
             body.resumePrompt,
             body.compaction === true,
+            body.turnKind,
           );
           this.logger.info("browser.manual_control_started", {
             traceId: body.traceId,

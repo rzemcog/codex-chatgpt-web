@@ -4375,3 +4375,118 @@ test("off-on-off fresh conversation changes retire completed history before it c
     assert.equal(fixture.turnTabs.get(manual.id), manual);
   }
 });
+
+test("manual alert state machine tracks turnKind, copy connect timeout, and multi-tab aggregation", async () => {
+  const alertSettings = {
+    manualAlertsEnabled: true,
+    manualAlertOnInitial: false,
+    manualAlertOnCompaction: true,
+    manualAlertOnPostCompaction: true,
+    manualAlertOnRetained: true,
+    manualAlertConnectTimeoutSec: 5,
+    manualAlertOsNotification: true,
+    manualAlertFlashFrame: false,
+  };
+  const alertStates = [];
+  const notifications = [];
+  let nextTabNum = 0;
+  const fixture = Object.assign(Object.create(BrowserHost.prototype), {
+    manualOperation: null,
+    turnTabs: new Map(),
+    closedTurnOwners: new Map(),
+    userCancelledTurnOwners: new Map(),
+    manualTerminalSignals: new Map(),
+    manualCompletionSignals: new Map(),
+    selectedTabId: "home",
+    logger: { info() {}, warn() {} },
+    clipboard: { writeText() {} },
+    getManualAlertSettings: () => alertSettings,
+    publishAlertState: (state) => alertStates.push(state),
+    notifyManualAlert: (info) => notifications.push(info),
+    lastAlertStateJson: null,
+    window: { contentView: { removeChildView() {} } },
+    view: null,
+    activeTraceId: null,
+    syncPowerSaveBlocker() {},
+    syncViewVisibility() {},
+    showWindow() {},
+    show() {},
+    hide() {},
+    publishState() {},
+    writeDescriptor() {},
+    createManualTurnTab(traceId, helperPid, conversationKey, prompt, manualSubmitTimeoutMs, turnKind = "initial") {
+      nextTabNum += 1;
+      const tab = {
+        id: `tab-${nextTabNum}`,
+        traceId,
+        helperPid,
+        conversationKey,
+        label: `ChatGPT ${nextTabNum}`,
+        status: "running",
+        loading: false,
+        interactionMode: "manual",
+        manualState: "awaiting-user",
+        manualTurnKind: turnKind,
+        manualSubmitTimeoutMs,
+        manualDeadlineAt: Date.now() + manualSubmitTimeoutMs,
+        manualDeadlineTimer: null,
+        alertNeedsAttention: false,
+        alertConnectWarning: false,
+        alertConnectTimer: null,
+        manualWaiters: new Set(),
+        manualTerminalWaiters: new Set(),
+        manualTerminalResolutionSuppressed: false,
+        prompt,
+        promptDigest: createHash("sha256").update(prompt).digest("hex"),
+        manualConversationReused: false,
+        sentAt: null,
+        view: { webContents: { isDestroyed: () => true, close() {} } },
+      };
+      this.turnTabs.set(tab.id, tab);
+      return tab;
+    },
+  });
+
+  // 1. Initial turn with manualAlertOnInitial=false does not alert
+  fixture.beginManualTurn("trace-init", 101, "hello", "k".repeat(64), undefined, false, "initial");
+  const initTab = fixture.turnTabs.get("tab-1");
+  assert.equal(initTab.manualTurnKind, "initial");
+  assert.equal(initTab.alertNeedsAttention, false);
+  assert.equal(fixture.alertStateSnapshot().active, false);
+
+  // 2. Completing & retaining, then reusing retained tab forces effective turnKind="retained" even if post-compaction passed
+  fixture.confirmManualSent("tab-1");
+  fixture.markManualTurnStarted("trace-init", 101);
+  fixture.endManualTurn("trace-init", 101, "completed", true);
+  fixture.beginManualTurn("trace-ret", 102, "full", "k".repeat(64), "resume", false, "post-compaction");
+  assert.equal(initTab.manualTurnKind, "retained");
+  assert.equal(initTab.alertNeedsAttention, true);
+  assert.equal(fixture.alertStateSnapshot().active, true);
+  assert.equal(notifications.at(-1).turnKind, "retained");
+
+  // 3. Second concurrent tab (compaction) keeps active alert even after first tab is copied
+  fixture.beginManualTurn("trace-cmp", 103, "compact", undefined, undefined, true, "compaction");
+  const cmpTab = fixture.turnTabs.get("tab-2");
+  assert.equal(cmpTab.manualTurnKind, "compaction");
+  assert.equal(cmpTab.alertNeedsAttention, true);
+  assert.equal(fixture.alertStateSnapshot().tabs.length, 2);
+
+  // 4. Explicit copyManualPrompt clears attention on tab-1, while tab-2 keeps aggregate active
+  fixture.copyManualPrompt("tab-1");
+  assert.equal(initTab.alertNeedsAttention, false);
+  assert.equal(initTab.alertConnectWarning, false);
+  assert.ok(initTab.alertConnectTimer);
+  assert.equal(fixture.alertStateSnapshot().active, true);
+  assert.equal(fixture.alertStateSnapshot().tabs.length, 1);
+
+  // 5. markManualTurnStarted clears timer & alert state
+  fixture.confirmManualSent("tab-1");
+  fixture.markManualTurnStarted("trace-ret", 102);
+  assert.equal(initTab.alertConnectTimer, null);
+  assert.equal(initTab.alertNeedsAttention, false);
+
+  // 6. Cancelling tab-2 clears all alerts
+  fixture.cancelManualTurn("trace-cmp", 103);
+  assert.equal(fixture.alertStateSnapshot().active, false);
+  assert.equal(fixture.alertStateSnapshot().tabs.length, 0);
+});

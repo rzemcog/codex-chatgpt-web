@@ -15,6 +15,7 @@ import { copyFor, localizeRuntimeMessage, type Copy } from "./i18n";
 import { Icon, type IconName } from "./icons";
 import { LimitsSurface } from "./LimitsSurface";
 import { UpdateSettings } from "./UpdateSettings";
+import { AlertSoundEngine } from "./sound";
 import { limitsCopyFor } from "./limits-copy";
 import { useLimits } from "./useLimits";
 import { describeTurnActivity } from "./turn-activity";
@@ -26,6 +27,9 @@ import type {
   LauncherSnapshot,
   LauncherState,
   LogRecord,
+  ManualAlertMode,
+  ManualAlertSoundPreset,
+  ManualAlertState,
   OperationState,
   Surface,
 } from "./types";
@@ -371,6 +375,11 @@ function LauncherShell({
       && !snapshot.state.experimentalBiggerContext,
   );
   const [biggerContextRecommendationBusy, setBiggerContextRecommendationBusy] = useState(false);
+  const [alertState, setAlertState] = useState<ManualAlertState>(
+    () => snapshot.alertState ?? { active: false, tabs: [] },
+  );
+  const soundEngineRef = useRef<AlertSoundEngine | null>(null);
+  if (!soundEngineRef.current) soundEngineRef.current = new AlertSoundEngine();
   const browserSlotRef = useCallback((node: HTMLDivElement | null) => setBrowserSlot(node), []);
   const browserSurfaceActive = surface === "browser"
     && !(compactSidebar && sidebarOpen)
@@ -477,6 +486,37 @@ function LauncherShell({
     if (compactSidebar) setSidebarOpen(false);
     void api!.setBrowserSurfaceActive(true).catch(cause => setError(messageOf(cause)));
   }), [compactSidebar, setError]);
+
+  useEffect(() => api!.onAlertState((next) => {
+    setAlertState(next);
+  }), []);
+
+  useEffect(() => {
+    const engine = soundEngineRef.current;
+    if (!engine) return;
+    engine.sync(
+      snapshot.state.manualAlertsEnabled && alertState.active,
+      {
+        preset: snapshot.state.manualAlertSoundPreset,
+        customSoundPath: snapshot.state.manualAlertCustomSoundPath,
+        mode: snapshot.state.manualAlertMode,
+        repeatIntervalSec: snapshot.state.manualAlertRepeatIntervalSec,
+      },
+      (filePath) => api!.readAlertSound(filePath),
+    );
+  }, [
+    alertState.active,
+    snapshot.state.manualAlertsEnabled,
+    snapshot.state.manualAlertSoundPreset,
+    snapshot.state.manualAlertCustomSoundPath,
+    snapshot.state.manualAlertMode,
+    snapshot.state.manualAlertRepeatIntervalSec,
+  ]);
+
+  useEffect(() => () => {
+    soundEngineRef.current?.dispose();
+    soundEngineRef.current = null;
+  }, []);
 
   const activateBrowser = useCallback(async (show = false) => {
     setSurface("browser");
@@ -959,7 +999,7 @@ function BrowserSurface({
       <div className="browser-tab-strip" title={copy.browserTabLimit}>
         {(browser?.tabs ?? []).map((tab) => (
           <div
-            className={`browser-tab${tab.active ? " is-active" : ""}`}
+            className={`browser-tab${tab.active ? " is-active" : ""}${tab.alertNeedsAttention ? " has-alert-attention" : ""}${tab.alertConnectWarning ? " has-alert-warning" : ""}`}
             key={tab.id}
             onClick={() => void selectTab(tab.id)}
             role="tab"
@@ -969,6 +1009,14 @@ function BrowserSurface({
             <span title={tab.traceId ? `${tab.title} · ${tab.traceId}` : tab.title}>
               {browserTabTitleFromTitle(tab.title, copy)}
             </span>
+            {tab.alertNeedsAttention || tab.alertConnectWarning ? (
+              <span
+                className={`tab-alert-badge${tab.alertConnectWarning ? " is-warning" : ""}`}
+                title={tab.alertConnectWarning
+                  ? copy.manualAlertTabConnectWarningBadge
+                  : copy.manualAlertTabAttentionBadge}
+              />
+            ) : null}
             {tab.loading ? <i className="tab-spinner" /> : <StateDot state={browserTabTone(tab.status)} />}
             {tab.closable ? (
               <button
@@ -1995,6 +2043,181 @@ function SettingsSurface({
           {copy.restartCodex}
         </NoticeRow>
       ) : null}
+
+      <SectionHeading label={copy.zeroRiskAlertsSection} spaced />
+      <div className="settings-group">
+        <SettingRow body={copy.manualAlertsEnabledBody} label={copy.manualAlertsEnabled}>
+          <Switch
+            checked={snapshot.state.manualAlertsEnabled}
+            disabled={busy}
+            onChange={(checked) => void api!.setManualAlertSettings({ manualAlertsEnabled: checked })
+              .then(updateState)
+              .catch(cause => setError(messageOf(cause)))}
+          />
+        </SettingRow>
+        <SettingRow body={copy.manualAlertOnInitialBody} label={copy.manualAlertOnInitial}>
+          <Switch
+            checked={snapshot.state.manualAlertOnInitial}
+            disabled={busy || !snapshot.state.manualAlertsEnabled}
+            onChange={(checked) => void api!.setManualAlertSettings({ manualAlertOnInitial: checked })
+              .then(updateState)
+              .catch(cause => setError(messageOf(cause)))}
+          />
+        </SettingRow>
+        <SettingRow body={copy.manualAlertOnCompactionBody} label={copy.manualAlertOnCompaction}>
+          <Switch
+            checked={snapshot.state.manualAlertOnCompaction}
+            disabled={busy || !snapshot.state.manualAlertsEnabled}
+            onChange={(checked) => void api!.setManualAlertSettings({ manualAlertOnCompaction: checked })
+              .then(updateState)
+              .catch(cause => setError(messageOf(cause)))}
+          />
+        </SettingRow>
+        <SettingRow body={copy.manualAlertOnPostCompactionBody} label={copy.manualAlertOnPostCompaction}>
+          <Switch
+            checked={snapshot.state.manualAlertOnPostCompaction}
+            disabled={busy || !snapshot.state.manualAlertsEnabled}
+            onChange={(checked) => void api!.setManualAlertSettings({ manualAlertOnPostCompaction: checked })
+              .then(updateState)
+              .catch(cause => setError(messageOf(cause)))}
+          />
+        </SettingRow>
+        <SettingRow body={copy.manualAlertOnRetainedBody} label={copy.manualAlertOnRetained}>
+          <Switch
+            checked={snapshot.state.manualAlertOnRetained}
+            disabled={busy || !snapshot.state.manualAlertsEnabled}
+            onChange={(checked) => void api!.setManualAlertSettings({ manualAlertOnRetained: checked })
+              .then(updateState)
+              .catch(cause => setError(messageOf(cause)))}
+          />
+        </SettingRow>
+        <SettingRow body={copy.manualAlertSoundPresetBody} label={copy.manualAlertSoundPreset}>
+          <div className="manual-turn-actions">
+            <select
+              className="alert-select"
+              disabled={busy}
+              value={snapshot.state.manualAlertSoundPreset}
+              onChange={(event) => void api!.setManualAlertSettings({
+                manualAlertSoundPreset: event.target.value as ManualAlertSoundPreset,
+              })
+                .then(updateState)
+                .catch(cause => setError(messageOf(cause)))}
+            >
+              <option value="chime">{copy.manualAlertPresetChime}</option>
+              <option value="double-beep">{copy.manualAlertPresetDoubleBeep}</option>
+              <option value="bell">{copy.manualAlertPresetBell}</option>
+              <option value="pulse">{copy.manualAlertPresetPulse}</option>
+              <option value="custom">{copy.manualAlertPresetCustom}</option>
+            </select>
+            <SecondaryButton
+              disabled={busy}
+              onClick={() => {
+                const engine = new AlertSoundEngine();
+                void engine.test(
+                  {
+                    preset: snapshot.state.manualAlertSoundPreset,
+                    customSoundPath: snapshot.state.manualAlertCustomSoundPath,
+                    mode: "once",
+                    repeatIntervalSec: snapshot.state.manualAlertRepeatIntervalSec,
+                  },
+                  (filePath) => api!.readAlertSound(filePath),
+                ).catch(cause => setError(messageOf(cause)));
+              }}
+            >
+              {copy.manualAlertTestSound}
+            </SecondaryButton>
+          </div>
+        </SettingRow>
+        {snapshot.state.manualAlertSoundPreset === "custom" ? (
+          <SettingRow
+            body={snapshot.state.manualAlertCustomSoundPath || copy.manualAlertCustomSoundNone}
+            label={copy.manualAlertPresetCustom}
+          >
+            <SecondaryButton
+              disabled={busy}
+              onClick={() => void api!.pickAlertSound()
+                .then((picked) => {
+                  if (!picked) return null;
+                  return api!.setManualAlertSettings({ manualAlertCustomSoundPath: picked });
+                })
+                .then((next) => { if (next) updateState(next); })
+                .catch(cause => setError(messageOf(cause)))}
+            >
+              {copy.manualAlertCustomSoundPick}
+            </SecondaryButton>
+          </SettingRow>
+        ) : null}
+        <SettingRow body={copy.manualAlertModeBody} label={copy.manualAlertMode}>
+          <select
+            className="alert-select"
+            disabled={busy || !snapshot.state.manualAlertsEnabled}
+            value={snapshot.state.manualAlertMode}
+            onChange={(event) => void api!.setManualAlertSettings({
+              manualAlertMode: event.target.value as ManualAlertMode,
+            })
+              .then(updateState)
+              .catch(cause => setError(messageOf(cause)))}
+          >
+            <option value="once">{copy.manualAlertModeOnce}</option>
+            <option value="repeat">{copy.manualAlertModeRepeat}</option>
+            <option value="continuous">{copy.manualAlertModeContinuous}</option>
+          </select>
+        </SettingRow>
+        {snapshot.state.manualAlertMode === "repeat" ? (
+          <SettingRow body={copy.manualAlertRepeatIntervalBody} label={copy.manualAlertRepeatInterval}>
+            <input
+              className="alert-number-input"
+              disabled={busy || !snapshot.state.manualAlertsEnabled}
+              max={300}
+              min={2}
+              type="number"
+              value={snapshot.state.manualAlertRepeatIntervalSec}
+              onChange={(event) => {
+                const parsed = Number(event.target.value);
+                if (!Number.isFinite(parsed)) return;
+                void api!.setManualAlertSettings({ manualAlertRepeatIntervalSec: parsed })
+                  .then(updateState)
+                  .catch(cause => setError(messageOf(cause)));
+              }}
+            />
+          </SettingRow>
+        ) : null}
+        <SettingRow body={copy.manualAlertConnectTimeoutBody} label={copy.manualAlertConnectTimeout}>
+          <input
+            className="alert-number-input"
+            disabled={busy || !snapshot.state.manualAlertsEnabled}
+            max={300}
+            min={5}
+            type="number"
+            value={snapshot.state.manualAlertConnectTimeoutSec}
+            onChange={(event) => {
+              const parsed = Number(event.target.value);
+              if (!Number.isFinite(parsed)) return;
+              void api!.setManualAlertSettings({ manualAlertConnectTimeoutSec: parsed })
+                .then(updateState)
+                .catch(cause => setError(messageOf(cause)));
+            }}
+          />
+        </SettingRow>
+        <SettingRow body={copy.manualAlertOsNotificationBody} label={copy.manualAlertOsNotification}>
+          <Switch
+            checked={snapshot.state.manualAlertOsNotification}
+            disabled={busy || !snapshot.state.manualAlertsEnabled}
+            onChange={(checked) => void api!.setManualAlertSettings({ manualAlertOsNotification: checked })
+              .then(updateState)
+              .catch(cause => setError(messageOf(cause)))}
+          />
+        </SettingRow>
+        <SettingRow body={copy.manualAlertFlashFrameBody} label={copy.manualAlertFlashFrame}>
+          <Switch
+            checked={snapshot.state.manualAlertFlashFrame}
+            disabled={busy || !snapshot.state.manualAlertsEnabled}
+            onChange={(checked) => void api!.setManualAlertSettings({ manualAlertFlashFrame: checked })
+              .then(updateState)
+              .catch(cause => setError(messageOf(cause)))}
+          />
+        </SettingRow>
+      </div>
 
       <SectionHeading label={copy.diagnostics} spaced />
       <button className="diagnostic-row" disabled={busy} onClick={() => void runDoctor()} type="button">
