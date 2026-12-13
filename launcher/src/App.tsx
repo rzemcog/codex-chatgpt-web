@@ -858,6 +858,10 @@ function BrowserSurface({
 }) {
   const [passkeyStarting, setPasskeyStarting] = useState(false);
   const [passkeyContinuationRequested, setPasskeyContinuationRequested] = useState(false);
+  const [editingTabId, setEditingTabId] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState("");
+  const editInputRef = useRef<HTMLInputElement>(null);
+  const cancelEditRef = useRef(false);
   const passkeyPhase = browser?.passkeyPhase;
   const passkeyActive = passkeyStarting || Boolean(passkeyPhase);
   const visible = browser?.visible === true;
@@ -880,6 +884,11 @@ function BrowserSurface({
   useEffect(() => {
     if (!passkeyWaiting) setPasskeyContinuationRequested(false);
   }, [passkeyWaiting]);
+  useEffect(() => {
+    if (!editingTabId) return;
+    editInputRef.current?.focus();
+    editInputRef.current?.select();
+  }, [editingTabId]);
   const navigate = async (action: "back" | "forward" | "reload") => {
     try {
       await api!.navigateBrowser(action);
@@ -912,6 +921,29 @@ function BrowserSurface({
   const closeTab = async (tabId: string) => {
     try {
       await api!.closeBrowserTab(tabId);
+    } catch (cause) {
+      setError(messageOf(cause));
+    }
+  };
+  const startEditingTab = (tab: BrowserState["tabs"][number]) => {
+    cancelEditRef.current = false;
+    setEditingTabId(tab.id);
+    setEditingTitle(tab.customTitle ?? browserTabTitleFromTitle(tab.title, copy));
+  };
+  const cancelTabRename = () => {
+    cancelEditRef.current = true;
+    setEditingTabId(null);
+  };
+  const commitTabRename = async (tabId: string) => {
+    if (cancelEditRef.current) {
+      cancelEditRef.current = false;
+      setEditingTabId(null);
+      return;
+    }
+    if (editingTabId !== tabId) return;
+    setEditingTabId(null);
+    try {
+      await api!.renameBrowserTab(tabId, editingTitle);
     } catch (cause) {
       setError(messageOf(cause));
     }
@@ -957,34 +989,69 @@ function BrowserSurface({
   return (
     <section className="browser-surface">
       <div className="browser-tab-strip" title={copy.browserTabLimit}>
-        {(browser?.tabs ?? []).map((tab) => (
-          <div
-            className={`browser-tab${tab.active ? " is-active" : ""}`}
-            key={tab.id}
-            onClick={() => void selectTab(tab.id)}
-            role="tab"
-            aria-selected={tab.active}
-          >
-            <BrandMark small />
-            <span title={tab.traceId ? `${tab.title} · ${tab.traceId}` : tab.title}>
-              {browserTabTitleFromTitle(tab.title, copy)}
-            </span>
-            {tab.loading ? <i className="tab-spinner" /> : <StateDot state={browserTabTone(tab.status)} />}
-            {tab.closable ? (
-              <button
-                aria-label={copy.hideTab}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  void closeTab(tab.id);
-                }}
-                title={copy.hideTab}
-                type="button"
-              >
-                <Icon name="close" />
-              </button>
-            ) : null}
-          </div>
-        ))}
+        {(browser?.tabs ?? []).map((tab) => {
+          const displayTitle = tab.customTitle ?? browserTabTitleFromTitle(tab.title, copy);
+          const turnLabel = tab.turnNumber ? copy.tabTurn.replace("{n}", String(tab.turnNumber)) : null;
+          const tabTooltip = [displayTitle, turnLabel, tab.traceId].filter(Boolean).join(" · ");
+          const editing = editingTabId === tab.id;
+          return (
+            <div
+              className={`browser-tab${tab.active ? " is-active" : ""}`}
+              key={tab.id}
+              onClick={() => void selectTab(tab.id)}
+              role="tab"
+              aria-selected={tab.active}
+            >
+              <BrandMark small />
+              {editing ? (
+                <input
+                  aria-label={copy.renameTab}
+                  className="browser-tab-rename-input"
+                  maxLength={100}
+                  onBlur={() => void commitTabRename(tab.id)}
+                  onChange={(event) => setEditingTitle(event.target.value)}
+                  onClick={(event) => event.stopPropagation()}
+                  onDoubleClick={(event) => event.stopPropagation()}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      void commitTabRename(tab.id);
+                    } else if (event.key === "Escape") {
+                      event.preventDefault();
+                      cancelTabRename();
+                    }
+                  }}
+                  ref={editInputRef}
+                  value={editingTitle}
+                />
+              ) : (
+                <span
+                  onDoubleClick={(event) => {
+                    event.stopPropagation();
+                    startEditingTab(tab);
+                  }}
+                  title={tabTooltip}
+                >
+                  {displayTitle}
+                </span>
+              )}
+              {tab.loading ? <i className="tab-spinner" /> : <StateDot state={browserTabTone(tab.status)} />}
+              {tab.closable ? (
+                <button
+                  aria-label={copy.hideTab}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    void closeTab(tab.id);
+                  }}
+                  title={copy.hideTab}
+                  type="button"
+                >
+                  <Icon name="close" />
+                </button>
+              ) : null}
+            </div>
+          );
+        })}
         <div className="browser-tab-drag draggable" />
       </div>
       <div className="browser-toolbar">
@@ -1126,7 +1193,9 @@ function ManualTurnGuide({
         <strong>{waiting ? copy.manualPromptTitle : copy.manualPromptWaiting}</strong>
         {waiting ? <p>{copy.manualPromptInstruction}</p> : null}
       </div>
-      <span className="manual-turn-status">{status}</span>
+      <span className="manual-turn-status">
+        {tab.turnNumber ? `${copy.tabTurn.replace("{n}", String(tab.turnNumber))} · ${status}` : status}
+      </span>
       <div className="manual-turn-actions">
         <SecondaryButton onClick={onCancel}>{copy.manualPromptCancel}</SecondaryButton>
         <SecondaryButton disabled={!tab.canCopyPrompt} onClick={onCopy}>{copy.manualPromptCopy}</SecondaryButton>

@@ -33,6 +33,8 @@ const IDLE_BROWSER_URL = "data:text/html;charset=utf-8,%3C!doctype%20html%3E%3Ch
 const PRIMARY_VIEW_BOOTSTRAP_TIMEOUT_MS = 10_000;
 const MAX_BROWSER_VIEW_DIMENSION = 16_384;
 const MAX_BROWSER_TABS = 5;
+const MAX_CUSTOM_TAB_TITLE_LENGTH = 100;
+const MAX_CUSTOM_TAB_TITLES = 200;
 const MAX_CANCELLED_TURN_TRACES = 256;
 const MANUAL_SUBMIT_TIMEOUT_MS = 60_000;
 const MANUAL_COMPACTION_SUBMIT_TIMEOUT_MS = 120_000;
@@ -339,6 +341,8 @@ class BrowserHost {
     clipboardApi = clipboard,
     getBrowserInteractionMode = () => "automatic",
     getUseTemporaryChats = () => true,
+    getCustomTabTitles = () => ({}),
+    setCustomTabTitles = () => {},
   }) {
     if (typeof getConnectorName !== "function") {
       throw new Error("Browser host connector-name resolver is unavailable");
@@ -369,6 +373,8 @@ class BrowserHost {
     this.clipboard = clipboardApi;
     this.getBrowserInteractionMode = getBrowserInteractionMode;
     this.getUseTemporaryChats = getUseTemporaryChats;
+    this.getCustomTabTitles = getCustomTabTitles;
+    this.setCustomTabTitles = setCustomTabTitles;
     this.runBrowserHelperOperation = runBrowserHelperOperation;
     this.verifyConnectorWithBrowserHelper = verifyConnectorWithBrowserHelper;
     this.surfaceId = randomBytes(24).toString("base64url");
@@ -544,11 +550,23 @@ class BrowserHost {
     return [...this.turnTabs.values()].find((tab) => tab.status === "running")?.traceId || null;
   }
 
+  savedCustomTabTitle(conversationKey) {
+    if (typeof conversationKey !== "string" || !conversationKey) return undefined;
+    const titles = this.getCustomTabTitles?.();
+    if (!titles || typeof titles !== "object" || Array.isArray(titles)) return undefined;
+    const raw = Object.hasOwn(titles, conversationKey) ? titles[conversationKey] : undefined;
+    if (typeof raw !== "string") return undefined;
+    const normalized = raw.trim().slice(0, MAX_CUSTOM_TAB_TITLE_LENGTH).trim();
+    return normalized || undefined;
+  }
+
   tabSnapshot(tab) {
     const snapshot = {
       id: tab.id,
       traceId: tab.traceId,
       title: tab.label,
+      ...(tab.customTitle ? { customTitle: tab.customTitle } : {}),
+      turnNumber: tab.turnNumber ?? 1,
       status: tab.status,
       loading: tab.loading === true,
       active: this.selectedTabId === tab.id,
@@ -598,6 +616,7 @@ class BrowserHost {
         backgroundThrottling: false,
       },
     });
+    const customTitle = this.savedCustomTabTitle(conversationKey);
     const tab = {
       id,
       surfaceId,
@@ -609,7 +628,9 @@ class BrowserHost {
       view,
       status: "running",
       ordinal,
-      label: `ChatGPT ${ordinal}`,
+      ...(customTitle ? { customTitle } : {}),
+      label: customTitle || `ChatGPT ${ordinal}`,
+      turnNumber: 1,
       pageTitle: "ChatGPT",
       url: IDLE_BROWSER_URL,
       loading: true,
@@ -686,6 +707,7 @@ class BrowserHost {
         backgroundThrottling: false,
       },
     });
+    const customTitle = this.savedCustomTabTitle(conversationKey);
     const tab = {
       id,
       surfaceId: null,
@@ -697,7 +719,9 @@ class BrowserHost {
       view,
       status: "running",
       ordinal,
-      label: `ChatGPT ${ordinal}`,
+      ...(customTitle ? { customTitle } : {}),
+      label: customTitle || `ChatGPT ${ordinal}`,
+      turnNumber: 1,
       pageTitle: "ChatGPT",
       url: this.getUseTemporaryChats() ? `${NEW_CHAT_URL}?temporary-chat=true` : NEW_CHAT_URL,
       loading: true,
@@ -1823,6 +1847,43 @@ class BrowserHost {
     return this.snapshot();
   }
 
+  renameTab(tabId, rawTitle) {
+    if (typeof tabId !== "string" || !tabId) throw new Error("Browser tab does not exist");
+    const tab = this.turnTabs.get(tabId);
+    if (!tab) throw new Error("Browser tab does not exist");
+    if (typeof rawTitle !== "string") throw new Error("Tab title must be a string");
+    const normalized = rawTitle.trim().slice(0, MAX_CUSTOM_TAB_TITLE_LENGTH).trim();
+    if (normalized) {
+      tab.customTitle = normalized;
+      tab.label = normalized;
+    } else {
+      delete tab.customTitle;
+      tab.label = `ChatGPT ${tab.ordinal}`;
+    }
+    if (tab.conversationKey) {
+      const current = this.getCustomTabTitles?.();
+      const next = current && typeof current === "object" && !Array.isArray(current)
+        ? { ...current }
+        : {};
+      if (normalized) {
+        delete next[tab.conversationKey];
+        next[tab.conversationKey] = normalized;
+        const keys = Object.keys(next);
+        if (keys.length > MAX_CUSTOM_TAB_TITLES) {
+          for (const staleKey of keys.slice(0, keys.length - MAX_CUSTOM_TAB_TITLES)) {
+            delete next[staleKey];
+          }
+        }
+      } else {
+        delete next[tab.conversationKey];
+      }
+      this.setCustomTabTitles?.(next);
+    }
+    const snapshot = this.snapshot();
+    this.publishState?.(snapshot);
+    return snapshot;
+  }
+
   removeTurnTab(tab, abortRunning) {
     if (this.turnTabs.get(tab.id) !== tab) return;
     this.turnTabs.delete(tab.id);
@@ -2309,6 +2370,7 @@ class BrowserHost {
       this.writeManualPrompt(resumePrompt);
       tab.traceId = traceId;
       tab.helperPid = helperPid;
+      tab.turnNumber = (tab.turnNumber ?? 1) + 1;
       tab.status = "running";
       tab.loading = false;
       tab.message = "Paste the copied prompt, add any images yourself because Zero Risk cannot transfer them, choose a model and effort, then press Sent";
@@ -2582,6 +2644,7 @@ class BrowserHost {
       }
       existing.helperPid = helperPid;
       existing.traceId = traceId;
+      if (reused) existing.turnNumber = (existing.turnNumber ?? 1) + 1;
       existing.status = "running";
       existing.approvalPending = false;
       existing.turnProgress = undefined;

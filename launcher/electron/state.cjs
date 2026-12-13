@@ -3,6 +3,8 @@ const fs = require("node:fs");
 const { writePrivateFileAtomic } = require("./atomic-file.cjs");
 const SIDEBAR_MIN_WIDTH = 240;
 const SIDEBAR_MAX_WIDTH = 420;
+const MAX_CUSTOM_TAB_TITLE_LENGTH = 100;
+const MAX_CUSTOM_TAB_TITLES = 200;
 const SESSION_REFRESH_REMINDER_INTERVAL_MS = 48 * 60 * 60 * 1000;
 
 const DEFAULT_STATE = Object.freeze({
@@ -28,7 +30,23 @@ const DEFAULT_STATE = Object.freeze({
   sidebarWidth: 252,
   mcpGuideStep: 0,
   sessionRefreshReminderAt: null,
+  customTabTitles: Object.freeze({}),
 });
+
+function sanitizeCustomTabTitles(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const entries = [];
+  for (const [key, value] of Object.entries(raw)) {
+    if (typeof key !== "string" || !key || typeof value !== "string") continue;
+    const trimmed = value.trim().slice(0, MAX_CUSTOM_TAB_TITLE_LENGTH).trim();
+    if (!trimmed) continue;
+    entries.push([key, trimmed]);
+  }
+  if (entries.length > MAX_CUSTOM_TAB_TITLES) {
+    return Object.fromEntries(entries.slice(-MAX_CUSTOM_TAB_TITLES));
+  }
+  return Object.fromEntries(entries);
+}
 
 function nextSessionRefreshReminderAt(now = Date.now()) {
   if (!Number.isFinite(now)) throw new Error("Session refresh reminder time must be finite");
@@ -38,7 +56,7 @@ function nextSessionRefreshReminderAt(now = Date.now()) {
 function readState(filePath) {
   try {
     const parsed = JSON.parse(fs.readFileSync(filePath, "utf8").replace(/^\uFEFF/, ""));
-    if (!parsed || parsed.version !== 1) return { ...DEFAULT_STATE };
+    if (!parsed || parsed.version !== 1) return { ...DEFAULT_STATE, customTabTitles: {} };
     const state = { ...DEFAULT_STATE, ...parsed };
     delete state.bridgeEnabled;
     delete state.useSavedChats;
@@ -97,9 +115,10 @@ function readState(filePath) {
     ]) {
       if (state[key] !== undefined && typeof state[key] !== "boolean") delete state[key];
     }
+    state.customTabTitles = sanitizeCustomTabTitles(state.customTabTitles);
     return state;
   } catch {
-    return { ...DEFAULT_STATE };
+    return { ...DEFAULT_STATE, customTabTitles: {} };
   }
 }
 
@@ -125,6 +144,9 @@ function createStateStore(filePath) {
     },
     update(patch) {
       const next = { ...state, ...patch, version: 1 };
+      if (patch && Object.hasOwn(patch, "customTabTitles")) {
+        next.customTabTitles = sanitizeCustomTabTitles(patch.customTabTitles);
+      }
       writeState(filePath, next);
       state = next;
       return structuredClone(next);

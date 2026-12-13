@@ -35,6 +35,7 @@ export interface LauncherState {
   codexRestartRequired?: boolean;
   mcpGuideStep: number;
   sessionRefreshReminderAt: string | null;
+  customTabTitles: Record<string, string>;
 }
 
 export interface BrowserState {
@@ -59,6 +60,8 @@ export interface BrowserTabState {
   id: string;
   traceId: string | null;
   title: string;
+  customTitle?: string;
+  turnNumber?: number;
   status: "idle" | "loading" | "signed-out" | "ready" | "testing" | "running" | "error" | "aborted";
   loading: boolean;
   active: boolean;
@@ -153,6 +156,7 @@ export interface LauncherApi {
   zoomBrowser(action: "in" | "out" | "reset"): Promise<BrowserState>;
   selectBrowserTab(tabId: string): Promise<BrowserState>;
   closeBrowserTab(tabId: string): Promise<BrowserState>;
+  renameBrowserTab(tabId: string, title: string): Promise<BrowserState>;
   copyManualPrompt(tabId: string): Promise<BrowserState>;
   confirmManualSent(tabId: string): Promise<BrowserState>;
   openLogin(): Promise<BrowserState>;

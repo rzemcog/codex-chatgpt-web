@@ -663,6 +663,7 @@ function registerIpc({ logger, stateStore }) {
   handle("launcher:browser-zoom", (_event, action) => browserHost.zoom(action));
   handle("launcher:browser-tab-select", (_event, tabId) => browserHost.selectTab(tabId));
   handle("launcher:browser-tab-close", (_event, tabId) => browserHost.closeTab(tabId));
+  handle("launcher:browser-tab-rename", (_event, tabId, title) => browserHost.renameTab(tabId, title));
   handle("launcher:manual-prompt-copy", (_event, tabId) => browserHost.copyManualPrompt(tabId));
   handle("launcher:manual-prompt-sent", (_event, tabId) => browserHost.confirmManualSent(tabId));
   handle("launcher:browser-login", async () => {
@@ -1272,6 +1273,11 @@ async function start() {
     showWindow: showMainWindow,
     getUseTemporaryChats: () => stateStore.read().useTemporaryChats,
     getBrowserInteractionMode: () => stateStore.read().browserInteractionMode,
+    getCustomTabTitles: () => stateStore.read().customTabTitles,
+    setCustomTabTitles: (customTabTitles) => {
+      const state = stateStore.update({ customTabTitles });
+      send("launcher:state-changed", state);
+    },
   });
   await browserHost.ready();
   const updaterRuntimeRoot = runtimeRootProvider();
