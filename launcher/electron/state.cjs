@@ -3,7 +3,13 @@ const fs = require("node:fs");
 const { writePrivateFileAtomic } = require("./atomic-file.cjs");
 const SIDEBAR_MIN_WIDTH = 240;
 const SIDEBAR_MAX_WIDTH = 420;
+const MANUAL_TIMEOUT_MIN_SEC = 5;
+const MANUAL_TIMEOUT_MAX_SEC = 3600;
 const SESSION_REFRESH_REMINDER_INTERVAL_MS = 48 * 60 * 60 * 1000;
+
+function clampManualTimeoutSec(value) {
+  return Math.min(MANUAL_TIMEOUT_MAX_SEC, Math.max(MANUAL_TIMEOUT_MIN_SEC, Math.round(value)));
+}
 
 const DEFAULT_STATE = Object.freeze({
   version: 1,
@@ -22,6 +28,11 @@ const DEFAULT_STATE = Object.freeze({
   experimentalFreshConversationPerTurn: false,
   useTemporaryChats: true,
   zeroRiskProEnabled: false,
+  manualSubmitTimerEnabled: true,
+  manualSubmitTimeoutSec: 60,
+  manualCompactionSubmitTimerEnabled: true,
+  manualCompactionSubmitTimeoutSec: 120,
+  autoCopyManualPrompt: true,
   browserSmokePassed: false,
   browserSmokeVersion: null,
   sidebarOpen: true,
@@ -59,10 +70,18 @@ function readState(filePath) {
       "experimentalFreshConversationPerTurn",
       "useTemporaryChats",
       "zeroRiskProEnabled",
+      "manualSubmitTimerEnabled",
+      "manualCompactionSubmitTimerEnabled",
+      "autoCopyManualPrompt",
       "browserSmokePassed",
       "sidebarOpen",
     ]) {
       if (typeof state[key] !== "boolean") state[key] = DEFAULT_STATE[key];
+    }
+    for (const key of ["manualSubmitTimeoutSec", "manualCompactionSubmitTimeoutSec"]) {
+      state[key] = typeof state[key] === "number" && Number.isFinite(state[key])
+        ? clampManualTimeoutSec(state[key])
+        : DEFAULT_STATE[key];
     }
     if (state.browserInteractionMode !== "automatic" && state.browserInteractionMode !== "manual") {
       state.browserInteractionMode = DEFAULT_STATE.browserInteractionMode;
@@ -133,9 +152,12 @@ function createStateStore(filePath) {
 }
 
 module.exports = {
+  MANUAL_TIMEOUT_MAX_SEC,
+  MANUAL_TIMEOUT_MIN_SEC,
   SESSION_REFRESH_REMINDER_INTERVAL_MS,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
+  clampManualTimeoutSec,
   createStateStore,
   nextSessionRefreshReminderAt,
   validateSidebarState,

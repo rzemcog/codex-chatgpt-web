@@ -2808,6 +2808,35 @@ code {
 .plugin-name-input input { min-width: 0; width: 100%; border: 0; background: transparent; }
 .plugin-name-setting code { overflow-wrap: anywhere; font-size: 12px; }
 .plugin-name-setting p { color: var(--color-text-secondary); font-size: 13px; margin: 0; }
+.setting-row > .manual-timer-control {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0;
+}
+.manual-timer-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+.manual-timer-input {
+  width: 72px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-background-control);
+  color: var(--color-text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  text-align: right;
+}
+.manual-timer-input:disabled {
+  color: var(--color-text-disabled);
+  opacity: 0.6;
+}
 .activity-tasks { margin-bottom: 28px; }
 .activity-task {
   display: flex;

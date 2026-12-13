@@ -3680,7 +3680,7 @@ test("failed pages free capacity before reusable conversations without evicting 
   assert.equal(fixture.turnTabs.get(activeError.id), activeError);
 });
 
-function manualTurnFixture() {
+function manualTurnFixture(overrides = {}) {
   const clipboardWrites = [];
   const fixture = Object.assign(Object.create(BrowserHost.prototype), {
     turnTabs: new Map(),
@@ -3691,6 +3691,11 @@ function manualTurnFixture() {
     clipboard: { writeText: value => clipboardWrites.push(value) },
     logger: { info() {}, warn() {}, error() {} },
     publishState() {},
+    getManualSubmitTimerEnabled: () => true,
+    getManualSubmitTimeoutSec: () => 60,
+    getManualCompactionSubmitTimerEnabled: () => true,
+    getManualCompactionSubmitTimeoutSec: () => 120,
+    getAutoCopyManualPrompt: () => true,
     snapshot() {
       return {
         tabs: [...this.turnTabs.values()].map(tab => BrowserHost.prototype.tabSnapshot.call(this, tab)),
@@ -3711,7 +3716,9 @@ function manualTurnFixture() {
         label: `ChatGPT ${this.turnTabs.size + 1}`,
         manualState: "awaiting-user",
         manualSubmitTimeoutMs,
-        manualDeadlineAt: Date.now() + manualSubmitTimeoutMs,
+        manualDeadlineAt: typeof manualSubmitTimeoutMs === "number" && manualSubmitTimeoutMs > 0
+          ? Date.now() + manualSubmitTimeoutMs
+          : null,
         manualDeadlineTimer: null,
         manualWaiters: new Set(),
         manualTerminalWaiters: new Set(),
@@ -3728,6 +3735,7 @@ function manualTurnFixture() {
       tab.prompt = null;
       this.turnTabs.delete(tab.id);
     },
+    ...overrides,
   });
   return { fixture, clipboardWrites };
 }
@@ -4374,4 +4382,90 @@ test("off-on-off fresh conversation changes retire completed history before it c
     assert.equal(state[property], false);
     assert.equal(fixture.turnTabs.get(manual.id), manual);
   }
+});
+
+test("manual submit timers respect custom seconds, disabled mode, and mid-turn setting changes", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 2_000_000 });
+  const settings = {
+    manualSubmitTimerEnabled: true,
+    manualSubmitTimeoutSec: 15,
+    manualCompactionSubmitTimerEnabled: false,
+    manualCompactionSubmitTimeoutSec: 240,
+  };
+  const { fixture } = manualTurnFixture({
+    getManualSubmitTimerEnabled: () => settings.manualSubmitTimerEnabled,
+    getManualSubmitTimeoutSec: () => settings.manualSubmitTimeoutSec,
+    getManualCompactionSubmitTimerEnabled: () => settings.manualCompactionSubmitTimerEnabled,
+    getManualCompactionSubmitTimeoutSec: () => settings.manualCompactionSubmitTimeoutSec,
+  });
+
+  const normal = fixture.beginManualTurn("custom_normal", process.pid, "normal prompt");
+  const normalTab = fixture.turnTabs.get(normal.tabId);
+  assert.equal(normalTab.manualSubmitTimeoutMs, 15_000);
+  assert.equal(normal.deadlineAt, new Date(2_015_000).toISOString());
+
+  // Changing timer settings mid-turn must not break idempotent retries with the same compaction mode.
+  settings.manualSubmitTimerEnabled = false;
+  settings.manualSubmitTimeoutSec = 45;
+  const retried = fixture.beginManualTurn("custom_normal", process.pid, "normal prompt");
+  assert.equal(retried.tabId, normal.tabId);
+  assert.equal(retried.reused, true);
+  assert.throws(
+    () => fixture.beginManualTurn("custom_normal", process.pid, "normal prompt", undefined, undefined, true),
+    /different compaction mode/,
+  );
+
+  const compaction = fixture.beginManualTurn(
+    "custom_compaction",
+    process.pid,
+    "compaction prompt",
+    undefined,
+    undefined,
+    true,
+  );
+  const compactionTab = fixture.turnTabs.get(compaction.tabId);
+  assert.equal(compaction.deadlineAt, null);
+  assert.equal(compactionTab.manualSubmitTimeoutMs, null);
+  assert.equal(compactionTab.manualDeadlineAt, null);
+  assert.equal(compactionTab.manualDeadlineTimer, null);
+  const snapTab = fixture.snapshot().tabs.find(tab => tab.id === compaction.tabId);
+  assert.equal(Object.hasOwn(snapTab, "manualDeadlineAt"), false);
+
+  // Explicit copy on a timer-disabled tab must not arm a deadline.
+  fixture.copyManualPrompt(compaction.tabId);
+  assert.equal(compactionTab.manualDeadlineAt, null);
+  assert.equal(compactionTab.manualDeadlineTimer, null);
+
+  t.mock.timers.tick(15_000);
+  assert.equal(normalTab.manualState, "timed-out");
+  assert.equal(compactionTab.manualState, "awaiting-user");
+  fixture.cancelManualTurn("custom_compaction", process.pid);
+});
+
+test("autoCopyManualPrompt skips initial clipboard write when disabled while explicit copy still works", () => {
+  let autoCopy = false;
+  const { fixture, clipboardWrites } = manualTurnFixture({
+    getAutoCopyManualPrompt: () => autoCopy,
+  });
+  const key = "b".repeat(64);
+  const first = fixture.beginManualTurn("no_autocopy_1", process.pid, "first prompt", key);
+  assert.deepEqual(clipboardWrites, []);
+  const tab = fixture.turnTabs.get(first.tabId);
+  assert.equal(fixture.snapshot().tabs[0].canCopyPrompt, true);
+
+  fixture.copyManualPrompt(first.tabId);
+  assert.deepEqual(clipboardWrites, ["first prompt"]);
+
+  fixture.confirmManualSent(first.tabId);
+  fixture.markManualTurnStarted("no_autocopy_1", process.pid);
+  fixture.endManualTurn("no_autocopy_1", process.pid, "completed", true);
+
+  const second = fixture.beginManualTurn("no_autocopy_2", process.pid, "full prompt", key, "delta prompt");
+  assert.equal(second.reused, true);
+  assert.deepEqual(clipboardWrites, ["first prompt"]);
+
+  fixture.copyManualPrompt(second.tabId);
+  assert.deepEqual(clipboardWrites, ["first prompt", "delta prompt"]);
+  assert.equal(tab.prompt, "delta prompt");
+  fixture.cancelManualTurn("no_autocopy_2", process.pid);
 });

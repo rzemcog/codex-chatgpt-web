@@ -82,6 +82,11 @@ test("launcher state persists onboarding, language, and autostart atomically", (
       experimentalFreshConversationPerTurn: false,
       useTemporaryChats: true,
       zeroRiskProEnabled: false,
+      manualSubmitTimerEnabled: true,
+      manualSubmitTimeoutSec: 60,
+      manualCompactionSubmitTimerEnabled: true,
+      manualCompactionSubmitTimeoutSec: 120,
+      autoCopyManualPrompt: true,
       browserSmokePassed: false,
       browserSmokeVersion: null,
       sidebarOpen: true,
@@ -113,6 +118,11 @@ test("launcher state persists onboarding, language, and autostart atomically", (
       experimentalFreshConversationPerTurn: false,
       useTemporaryChats: true,
       zeroRiskProEnabled: false,
+      manualSubmitTimerEnabled: true,
+      manualSubmitTimeoutSec: 60,
+      manualCompactionSubmitTimerEnabled: true,
+      manualCompactionSubmitTimeoutSec: 120,
+      autoCopyManualPrompt: true,
       browserSmokePassed: true,
       browserSmokeVersion: "0.2.0",
       sidebarOpen: true,
@@ -195,6 +205,11 @@ test("persisted sidebar corruption is repaired without changing the rest of laun
       experimentalFreshConversationPerTurn: false,
       useTemporaryChats: true,
       zeroRiskProEnabled: false,
+      manualSubmitTimerEnabled: true,
+      manualSubmitTimeoutSec: 60,
+      manualCompactionSubmitTimerEnabled: true,
+      manualCompactionSubmitTimeoutSec: 120,
+      autoCopyManualPrompt: true,
       browserSmokePassed: false,
       browserSmokeVersion: null,
       sidebarOpen: true,
@@ -246,4 +261,57 @@ test("session refresh reminders are deferred by exactly 48 hours", () => {
   assert.equal(SESSION_REFRESH_REMINDER_INTERVAL_MS, 48 * 60 * 60 * 1000);
   assert.equal(nextSessionRefreshReminderAt(now), "2026-08-07T12:00:00.000Z");
   assert.throws(() => nextSessionRefreshReminderAt(Number.NaN), /must be finite/);
+});
+
+test("manual timer and auto-copy settings validate, clamp, and persist across reloads", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-manual-timer-state-"));
+  const file = path.join(root, "state.json");
+  try {
+    const store = createStateStore(file);
+    assert.equal(store.read().manualSubmitTimerEnabled, true);
+    assert.equal(store.read().manualSubmitTimeoutSec, 60);
+    assert.equal(store.read().manualCompactionSubmitTimerEnabled, true);
+    assert.equal(store.read().manualCompactionSubmitTimeoutSec, 120);
+    assert.equal(store.read().autoCopyManualPrompt, true);
+
+    store.update({
+      manualSubmitTimerEnabled: false,
+      manualSubmitTimeoutSec: 90,
+      manualCompactionSubmitTimerEnabled: false,
+      manualCompactionSubmitTimeoutSec: 300,
+      autoCopyManualPrompt: false,
+    });
+    const reloaded = createStateStore(file).read();
+    assert.equal(reloaded.manualSubmitTimerEnabled, false);
+    assert.equal(reloaded.manualSubmitTimeoutSec, 90);
+    assert.equal(reloaded.manualCompactionSubmitTimerEnabled, false);
+    assert.equal(reloaded.manualCompactionSubmitTimeoutSec, 300);
+    assert.equal(reloaded.autoCopyManualPrompt, false);
+
+    fs.writeFileSync(file, JSON.stringify({
+      version: 1,
+      manualSubmitTimerEnabled: "yes",
+      manualSubmitTimeoutSec: 1,
+      manualCompactionSubmitTimerEnabled: 0,
+      manualCompactionSubmitTimeoutSec: 9999.6,
+      autoCopyManualPrompt: null,
+    }));
+    const clamped = createStateStore(file).read();
+    assert.equal(clamped.manualSubmitTimerEnabled, true);
+    assert.equal(clamped.manualSubmitTimeoutSec, 5);
+    assert.equal(clamped.manualCompactionSubmitTimerEnabled, true);
+    assert.equal(clamped.manualCompactionSubmitTimeoutSec, 3600);
+    assert.equal(clamped.autoCopyManualPrompt, true);
+
+    fs.writeFileSync(file, JSON.stringify({
+      version: 1,
+      manualSubmitTimeoutSec: "fast",
+      manualCompactionSubmitTimeoutSec: null,
+    }));
+    const fallback = createStateStore(file).read();
+    assert.equal(fallback.manualSubmitTimeoutSec, 60);
+    assert.equal(fallback.manualCompactionSubmitTimeoutSec, 120);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
