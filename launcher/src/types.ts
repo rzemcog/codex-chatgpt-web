@@ -36,10 +36,21 @@ export interface PromptProfile {
   builtIn?: boolean;
 }
 
+export interface PromptProfileBaseDefaults {
+  slimResumePrompt: boolean;
+  slimCompactionPrompt: boolean;
+  sharedContract: string;
+  transportContract: string;
+  answerContract: string;
+  compactPrompt: string;
+  mcpInstructions: string;
+}
+
 export interface PromptProfilesSnapshot {
   filePath: string;
   defaultProfileId: string;
   profiles: PromptProfile[];
+  baseDefaults: Record<BuiltInPromptProfileId, PromptProfileBaseDefaults>;
 }
 
 export interface LauncherState {

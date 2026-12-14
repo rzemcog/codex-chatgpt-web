@@ -4,6 +4,9 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const {
+  BASE_PROFILE_DEFAULTS,
+  COMPACT_PROFILE,
+  STANDARD_PROFILE,
   deleteCustomPromptProfile,
   loadPromptProfilesSnapshot,
   saveCustomPromptProfile,
@@ -23,6 +26,22 @@ test("prompt-profiles store lists built-ins and persists custom profiles atomica
     const initial = loadPromptProfilesSnapshot(coreHome);
     assert.equal(initial.defaultProfileId, "standard");
     assert.deepEqual(initial.profiles.map(p => p.id), ["standard", "compact"]);
+    assert.equal(STANDARD_PROFILE.exposeAsModel, false);
+    assert.equal(COMPACT_PROFILE.exposeAsModel, false);
+    assert.deepEqual(initial.baseDefaults, BASE_PROFILE_DEFAULTS);
+    for (const baseId of ["standard", "compact"]) {
+      const defaults = initial.baseDefaults[baseId];
+      assert.ok(defaults, `missing baseDefaults.${baseId}`);
+      assert.equal(defaults.slimResumePrompt, baseId === "compact");
+      assert.equal(defaults.slimCompactionPrompt, baseId === "compact");
+      for (const field of ["sharedContract", "transportContract", "answerContract", "compactPrompt", "mcpInstructions"]) {
+        assert.equal(typeof defaults[field], "string");
+        assert.ok(defaults[field].trim().length > 0, `expected non-empty ${baseId}.${field}`);
+      }
+      assert.match(defaults.sharedContract, /Codex Zero Risk/);
+      assert.match(defaults.compactPrompt, /CONTEXT CHECKPOINT COMPACTION/);
+      assert.match(defaults.mcpInstructions, /codex_turn_start/);
+    }
 
     const saved = saveCustomPromptProfile(coreHome, {
       id: "minimal-ops",
@@ -36,9 +55,11 @@ test("prompt-profiles store lists built-ins and persists custom profiles atomica
     });
     assert.equal(saved.catalogChanged, true);
     assert.deepEqual(saved.snapshot.profiles.map(p => p.id), ["standard", "compact", "minimal-ops"]);
+    assert.deepEqual(saved.snapshot.baseDefaults, BASE_PROFILE_DEFAULTS);
 
     const defaulted = setDefaultPromptProfile(coreHome, "minimal-ops");
     assert.equal(defaulted.defaultProfileId, "minimal-ops");
+    assert.deepEqual(defaulted.baseDefaults, BASE_PROFILE_DEFAULTS);
 
     // Updating non-model text does not require catalog restart
     const textUpdate = saveCustomPromptProfile(coreHome, {
@@ -57,6 +78,7 @@ test("prompt-profiles store lists built-ins and persists custom profiles atomica
     assert.equal(deleted.catalogChanged, true);
     assert.equal(deleted.snapshot.defaultProfileId, "standard");
     assert.deepEqual(deleted.snapshot.profiles.map(p => p.id), ["standard", "compact"]);
+    assert.deepEqual(deleted.snapshot.baseDefaults, BASE_PROFILE_DEFAULTS);
   } finally {
     fs.rmSync(coreHome, { recursive: true, force: true });
   }
@@ -90,6 +112,11 @@ test("prompt profiles IPC channels and Settings UI are wired across preload, mai
     assert.match(preloadSource, new RegExp(channel));
   }
   assert.match(appSource, /PromptProfilesSection/);
+  assert.match(appSource, /PromptExpertPreview/);
+  assert.match(appSource, /promptProfileShowExpertView/);
+  assert.match(appSource, /promptProfileFillFromBase/);
+  assert.match(appSource, /promptProfileResetToBase/);
+  assert.match(appSource, /slimFlagsDirty/);
   assert.match(appSource, /listPromptProfiles/);
   assert.match(appSource, /savePromptProfile/);
   assert.match(appSource, /deletePromptProfile/);
