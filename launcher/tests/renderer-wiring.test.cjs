@@ -1002,6 +1002,8 @@ test("BrowserSurface renders Windows right padding, horizontal scroll + all-tabs
     useRef: initial => ({ current: initial }),
     browserTabTitleFromTitle: title => title || "ChatGPT",
     browserTabTone: () => "ready",
+    browserTabPhase: () => "ready",
+    browserTabPulse: () => false,
     formatBrowserAddress: url => url || "",
     messageOf: String,
     api: { selectBrowserTab: async id => { selectedTab = id; return { tabs: [] }; } },
