@@ -15,7 +15,7 @@ import { copyFor, localizeRuntimeMessage, type Copy } from "./i18n";
 import { Icon, type IconName } from "./icons";
 import { LimitsSurface } from "./LimitsSurface";
 import { UpdateSettings } from "./UpdateSettings";
-import { AlertSoundEngine } from "./sound";
+import { AlertSoundEngine, resolveAlertSoundConfig } from "./sound";
 import { limitsCopyFor } from "./limits-copy";
 import { useLimits } from "./useLimits";
 import { describeTurnActivity } from "./turn-activity";
@@ -28,6 +28,8 @@ import type {
   LauncherSnapshot,
   LauncherState,
   LogRecord,
+  ManualAlertEventKey,
+  ManualAlertEventSoundPreset,
   ManualAlertMode,
   ManualAlertSoundPreset,
   ManualAlertState,
@@ -379,7 +381,7 @@ function LauncherShell({
   );
   const [biggerContextRecommendationBusy, setBiggerContextRecommendationBusy] = useState(false);
   const [alertState, setAlertState] = useState<ManualAlertState>(
-    () => snapshot.alertState ?? { active: false, tabs: [] },
+    () => snapshot.alertState ?? { active: false, activeEvent: null, tabs: [] },
   );
   const soundEngineRef = useRef<AlertSoundEngine | null>(null);
   if (!soundEngineRef.current) soundEngineRef.current = new AlertSoundEngine();
@@ -497,21 +499,21 @@ function LauncherShell({
   useEffect(() => {
     const engine = soundEngineRef.current;
     if (!engine) return;
+    const unfinalizedSoundActive =
+      snapshot.state.unfinalizedPlaySound && alertState.activeEvent === "unfinalized";
     engine.sync(
-      snapshot.state.manualAlertsEnabled && alertState.active,
-      {
-        preset: snapshot.state.manualAlertSoundPreset,
-        customSoundPath: snapshot.state.manualAlertCustomSoundPath,
-        mode: snapshot.state.manualAlertMode,
-        repeatIntervalSec: snapshot.state.manualAlertRepeatIntervalSec,
-      },
+      (snapshot.state.manualAlertsEnabled || unfinalizedSoundActive) && alertState.active,
+      resolveAlertSoundConfig(snapshot.state, alertState.activeEvent),
       (filePath) => api!.readAlertSound(filePath),
     );
   }, [
     alertState.active,
+    alertState.activeEvent,
     snapshot.state.manualAlertsEnabled,
+    snapshot.state.unfinalizedPlaySound,
     snapshot.state.manualAlertSoundPreset,
     snapshot.state.manualAlertCustomSoundPath,
+    snapshot.state.manualAlertEventSounds,
     snapshot.state.manualAlertMode,
     snapshot.state.manualAlertRepeatIntervalSec,
   ]);
@@ -2311,6 +2313,95 @@ function SettingsSurface({
             </SecondaryButton>
           </SettingRow>
         ) : null}
+        <details className="alert-event-sounds">
+          <summary className="alert-event-sounds-summary">
+            <span>{copy.manualAlertEventSounds}</span>
+            <span className="alert-event-sounds-hint">{copy.manualAlertEventSoundsBody}</span>
+          </summary>
+          <div className="alert-event-sounds-list">
+            {(
+              [
+                ["initial", copy.manualAlertEventInitial],
+                ["retained", copy.manualAlertEventRetained],
+                ["compaction", copy.manualAlertEventCompaction],
+                ["post-compaction", copy.manualAlertEventPostCompaction],
+                ["connect-warning", copy.manualAlertEventConnectWarning],
+                ["unfinalized", copy.manualAlertEventUnfinalized],
+              ] as Array<[ManualAlertEventKey, string]>
+            ).map(([eventKey, eventLabel]) => {
+              const entry = snapshot.state.manualAlertEventSounds?.[eventKey];
+              const preset: ManualAlertEventSoundPreset = entry?.preset ?? "default";
+              const customPath = entry?.customSoundPath ?? null;
+              return (
+                <div className="alert-event-sound-row" key={eventKey}>
+                  <span className="alert-event-sound-label">{eventLabel}</span>
+                  <div className="manual-turn-actions">
+                    <select
+                      className="alert-select"
+                      disabled={busy}
+                      value={preset}
+                      onChange={(event) => {
+                        const nextPreset = event.target.value as ManualAlertEventSoundPreset;
+                        const nextMap = { ...snapshot.state.manualAlertEventSounds };
+                        if (nextPreset === "default") {
+                          delete nextMap[eventKey];
+                        } else {
+                          nextMap[eventKey] = {
+                            preset: nextPreset,
+                            customSoundPath: nextPreset === "custom" ? customPath : null,
+                          };
+                        }
+                        void api!.setManualAlertSettings({ manualAlertEventSounds: nextMap })
+                          .then(updateState)
+                          .catch(cause => setError(messageOf(cause)));
+                      }}
+                    >
+                      <option value="default">{copy.manualAlertPresetDefault}</option>
+                      <option value="chime">{copy.manualAlertPresetChime}</option>
+                      <option value="double-beep">{copy.manualAlertPresetDoubleBeep}</option>
+                      <option value="bell">{copy.manualAlertPresetBell}</option>
+                      <option value="pulse">{copy.manualAlertPresetPulse}</option>
+                      <option value="custom">{copy.manualAlertPresetCustom}</option>
+                    </select>
+                    {preset === "custom" ? (
+                      <SecondaryButton
+                        disabled={busy}
+                        onClick={() => void api!.pickAlertSound()
+                          .then((picked) => {
+                            if (!picked) return null;
+                            const nextMap = {
+                              ...snapshot.state.manualAlertEventSounds,
+                              [eventKey]: { preset: "custom" as const, customSoundPath: picked },
+                            };
+                            return api!.setManualAlertSettings({ manualAlertEventSounds: nextMap });
+                          })
+                          .then((next) => { if (next) updateState(next); })
+                          .catch(cause => setError(messageOf(cause)))}
+                      >
+                        {customPath ? customPath.split(/[\\/]/).pop() : copy.manualAlertCustomSoundPick}
+                      </SecondaryButton>
+                    ) : null}
+                    <SecondaryButton
+                      disabled={busy}
+                      onClick={() => {
+                        const engine = new AlertSoundEngine();
+                        void engine.test(
+                          {
+                            ...resolveAlertSoundConfig(snapshot.state, eventKey),
+                            mode: "once",
+                          },
+                          (filePath) => api!.readAlertSound(filePath),
+                        ).catch(cause => setError(messageOf(cause)));
+                      }}
+                    >
+                      {copy.manualAlertTestSound}
+                    </SecondaryButton>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </details>
         <SettingRow body={copy.manualAlertModeBody} label={copy.manualAlertMode}>
           <select
             className="alert-select"
@@ -2372,7 +2463,22 @@ function SettingsSurface({
               .catch(cause => setError(messageOf(cause)))}
           />
         </SettingRow>
-        <SettingRow body={copy.manualAlertFlashFrameBody} label={copy.manualAlertFlashFrame}>
+        <SettingRow
+          body={
+            snapshot.platform === "win32"
+              ? copy.manualAlertFlashFrameBodyWin
+              : snapshot.platform === "darwin"
+                ? copy.manualAlertFlashFrameBodyMac
+                : copy.manualAlertFlashFrameBody
+          }
+          label={
+            snapshot.platform === "win32"
+              ? copy.manualAlertFlashFrameWin
+              : snapshot.platform === "darwin"
+                ? copy.manualAlertFlashFrameMac
+                : copy.manualAlertFlashFrame
+          }
+        >
           <Switch
             checked={snapshot.state.manualAlertFlashFrame}
             disabled={busy || !snapshot.state.manualAlertsEnabled}
@@ -2428,7 +2534,17 @@ function SettingsSurface({
         <SettingRow body={copy.unfinalizedOsNotificationBody} label={copy.unfinalizedOsNotification}>
           <Switch
             checked={snapshot.state.unfinalizedOsNotification}
+            disabled={!snapshot.state.unfinalizedDetectWebRequest && !snapshot.state.unfinalizedDetectMcpSilence}
             onChange={(checked) => void api!.setPreference("unfinalizedOsNotification", checked)
+              .then(updateState)
+              .catch((cause) => setError(messageOf(cause)))}
+          />
+        </SettingRow>
+        <SettingRow body={copy.unfinalizedPlaySoundBody} label={copy.unfinalizedPlaySound}>
+          <Switch
+            checked={snapshot.state.unfinalizedPlaySound}
+            disabled={!snapshot.state.unfinalizedDetectWebRequest && !snapshot.state.unfinalizedDetectMcpSilence}
+            onChange={(checked) => void api!.setPreference("unfinalizedPlaySound", checked)
               .then(updateState)
               .catch((cause) => setError(messageOf(cause)))}
           />

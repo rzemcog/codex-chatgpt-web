@@ -12,6 +12,15 @@ const MAX_CUSTOM_TAB_TITLE_LENGTH = 100;
 const MAX_CUSTOM_TAB_TITLES = 200;
 const SESSION_REFRESH_REMINDER_INTERVAL_MS = 48 * 60 * 60 * 1000;
 const MANUAL_ALERT_SOUND_PRESETS = new Set(["chime", "double-beep", "bell", "pulse", "custom"]);
+const MANUAL_ALERT_EVENT_KEYS = new Set([
+  "initial",
+  "retained",
+  "compaction",
+  "post-compaction",
+  "connect-warning",
+  "unfinalized",
+]);
+const MANUAL_ALERT_EVENT_SOUND_PRESETS = new Set(["default", ...MANUAL_ALERT_SOUND_PRESETS]);
 const MANUAL_ALERT_MODES = new Set(["once", "repeat", "continuous"]);
 const MANUAL_ALERT_REPEAT_MIN_SEC = 2;
 const MANUAL_ALERT_REPEAT_MAX_SEC = 300;
@@ -54,6 +63,7 @@ const DEFAULT_STATE = Object.freeze({
   unfinalizedDetectMcpSilence: false,
   unfinalizedMcpSilenceSec: 90,
   unfinalizedOsNotification: true,
+  unfinalizedPlaySound: false,
   browserSmokePassed: false,
   browserSmokeVersion: null,
   sidebarOpen: true,
@@ -68,12 +78,31 @@ const DEFAULT_STATE = Object.freeze({
   manualAlertOnRetained: true,
   manualAlertSoundPreset: "chime",
   manualAlertCustomSoundPath: null,
+  manualAlertEventSounds: Object.freeze({}),
   manualAlertMode: "repeat",
   manualAlertRepeatIntervalSec: 10,
-  manualAlertConnectTimeoutSec: 20,
+  manualAlertConnectTimeoutSec: 60,
   manualAlertOsNotification: true,
   manualAlertFlashFrame: false,
 });
+
+function sanitizeManualAlertEventSounds(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const result = {};
+  for (const [eventKey, entry] of Object.entries(raw)) {
+    if (!MANUAL_ALERT_EVENT_KEYS.has(eventKey)) continue;
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const preset = MANUAL_ALERT_EVENT_SOUND_PRESETS.has(entry.preset) ? entry.preset : "default";
+    const customSoundPath = typeof entry.customSoundPath === "string"
+      && entry.customSoundPath.length > 0
+      && entry.customSoundPath.length <= 2048
+      ? entry.customSoundPath
+      : null;
+    if (preset === "default" && customSoundPath === null) continue;
+    result[eventKey] = { preset, customSoundPath };
+  }
+  return result;
+}
 
 function normalizeMaxBrowserTabs(value) {
   if (typeof value !== "number" || !Number.isFinite(value)) return DEFAULT_MAX_BROWSER_TABS;
@@ -135,6 +164,7 @@ function readState(filePath) {
       "unfinalizedDetectWebRequest",
       "unfinalizedDetectMcpSilence",
       "unfinalizedOsNotification",
+      "unfinalizedPlaySound",
       "browserSmokePassed",
       "sidebarOpen",
       "manualAlertsEnabled",
@@ -223,9 +253,10 @@ function readState(filePath) {
       if (state[key] !== undefined && typeof state[key] !== "boolean") delete state[key];
     }
     state.customTabTitles = sanitizeCustomTabTitles(state.customTabTitles);
+    state.manualAlertEventSounds = sanitizeManualAlertEventSounds(state.manualAlertEventSounds);
     return state;
   } catch {
-    return { ...DEFAULT_STATE, customTabTitles: {} };
+    return { ...DEFAULT_STATE, customTabTitles: {}, manualAlertEventSounds: {} };
   }
 }
 
@@ -269,6 +300,32 @@ function validateManualAlertSettingsPatch(patch) {
       throw new Error("Invalid manual alert custom sound path");
     }
     next.manualAlertCustomSoundPath = p;
+  }
+  if (Object.hasOwn(patch, "manualAlertEventSounds")) {
+    const rawMap = patch.manualAlertEventSounds;
+    if (!rawMap || typeof rawMap !== "object" || Array.isArray(rawMap)) {
+      throw new Error("Invalid manual alert event sounds map");
+    }
+    const sanitized = {};
+    for (const [eventKey, entry] of Object.entries(rawMap)) {
+      if (!MANUAL_ALERT_EVENT_KEYS.has(eventKey)) {
+        throw new Error(`Invalid manual alert event key: ${eventKey}`);
+      }
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        throw new Error(`Invalid manual alert event sound entry for ${eventKey}`);
+      }
+      const preset = Object.hasOwn(entry, "preset") ? entry.preset : "default";
+      if (!MANUAL_ALERT_EVENT_SOUND_PRESETS.has(preset)) {
+        throw new Error(`Invalid manual alert event sound preset for ${eventKey}`);
+      }
+      const customSoundPath = Object.hasOwn(entry, "customSoundPath") ? entry.customSoundPath : null;
+      if (customSoundPath !== null && (typeof customSoundPath !== "string" || customSoundPath.length === 0 || customSoundPath.length > 2048)) {
+        throw new Error(`Invalid manual alert event custom sound path for ${eventKey}`);
+      }
+      if (preset === "default" && customSoundPath === null) continue;
+      sanitized[eventKey] = { preset, customSoundPath };
+    }
+    next.manualAlertEventSounds = sanitized;
   }
   if (Object.hasOwn(patch, "manualAlertMode")) {
     if (!MANUAL_ALERT_MODES.has(patch.manualAlertMode)) {

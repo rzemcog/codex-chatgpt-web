@@ -1,10 +1,45 @@
-import type { ManualAlertMode, ManualAlertSoundPreset } from "./types";
+import type {
+  LauncherState,
+  ManualAlertEventKey,
+  ManualAlertMode,
+  ManualAlertSoundPreset,
+} from "./types";
 
 export interface AlertSoundConfig {
   preset: ManualAlertSoundPreset;
   customSoundPath: string | null;
   mode: ManualAlertMode;
   repeatIntervalSec: number;
+}
+
+export function resolveAlertSoundConfig(
+  state: Pick<
+    LauncherState,
+    | "manualAlertSoundPreset"
+    | "manualAlertCustomSoundPath"
+    | "manualAlertMode"
+    | "manualAlertRepeatIntervalSec"
+    | "manualAlertEventSounds"
+  >,
+  eventKey: ManualAlertEventKey | null | undefined,
+): AlertSoundConfig {
+  const override = eventKey ? state.manualAlertEventSounds?.[eventKey] : undefined;
+  if (override && override.preset && override.preset !== "default") {
+    return {
+      preset: override.preset,
+      customSoundPath: override.preset === "custom"
+        ? (override.customSoundPath ?? state.manualAlertCustomSoundPath)
+        : null,
+      mode: state.manualAlertMode,
+      repeatIntervalSec: state.manualAlertRepeatIntervalSec,
+    };
+  }
+  return {
+    preset: state.manualAlertSoundPreset,
+    customSoundPath: state.manualAlertCustomSoundPath,
+    mode: state.manualAlertMode,
+    repeatIntervalSec: state.manualAlertRepeatIntervalSec,
+  };
 }
 
 export type ReadAlertSoundFn = (

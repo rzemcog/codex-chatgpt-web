@@ -437,6 +437,7 @@ export interface LauncherManualTurnStart extends LauncherManualTurnOwner {
   /** Gives a manual context handoff enough time without widening ordinary Zero Risk turns. */
   compaction?: true;
   turnKind?: LauncherManualTurnKind;
+  turnNumber?: number;
 }
 
 export interface LauncherManualTurnLease {

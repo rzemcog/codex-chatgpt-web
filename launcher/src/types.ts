@@ -7,15 +7,29 @@ export type BrowserInteractionMode = "automatic" | "manual";
 export type Surface = "browser" | "setup" | "mcp" | "activity" | "limits" | "settings";
 export type ManualTurnKind = "initial" | "compaction" | "post-compaction" | "retained";
 export type ManualAlertSoundPreset = "chime" | "double-beep" | "bell" | "pulse" | "custom";
+export type ManualAlertEventKey =
+  | "initial"
+  | "retained"
+  | "compaction"
+  | "post-compaction"
+  | "connect-warning"
+  | "unfinalized";
+export type ManualAlertEventSoundPreset = "default" | ManualAlertSoundPreset;
+export interface ManualAlertEventSound {
+  preset: ManualAlertEventSoundPreset;
+  customSoundPath: string | null;
+}
 export type ManualAlertMode = "once" | "repeat" | "continuous";
 
 export interface ManualAlertState {
   active: boolean;
+  activeEvent: ManualAlertEventKey | null;
   tabs: Array<{
     tabId: string;
     title: string;
     turnKind: ManualTurnKind;
     connectWarning: boolean;
+    unfinalized?: boolean;
   }>;
 }
 
@@ -71,6 +85,7 @@ export interface LauncherState {
   unfinalizedDetectMcpSilence: boolean;
   unfinalizedMcpSilenceSec: number;
   unfinalizedOsNotification: boolean;
+  unfinalizedPlaySound: boolean;
   sidebarOpen: boolean;
   sidebarWidth: number;
   browserSmokePassed?: boolean;
@@ -90,6 +105,7 @@ export interface LauncherState {
   manualAlertOnRetained: boolean;
   manualAlertSoundPreset: ManualAlertSoundPreset;
   manualAlertCustomSoundPath: string | null;
+  manualAlertEventSounds: Partial<Record<ManualAlertEventKey, ManualAlertEventSound>>;
   manualAlertMode: ManualAlertMode;
   manualAlertRepeatIntervalSec: number;
   manualAlertConnectTimeoutSec: number;
@@ -272,7 +288,8 @@ export interface LauncherApi {
       | "autoCopyManualPrompt"
       | "unfinalizedDetectWebRequest"
       | "unfinalizedDetectMcpSilence"
-      | "unfinalizedOsNotification",
+      | "unfinalizedOsNotification"
+      | "unfinalizedPlaySound",
     value: boolean,
   ): Promise<LauncherState>;
   setPreference(
@@ -293,6 +310,7 @@ export interface LauncherApi {
     | "manualAlertOnRetained"
     | "manualAlertSoundPreset"
     | "manualAlertCustomSoundPath"
+    | "manualAlertEventSounds"
     | "manualAlertMode"
     | "manualAlertRepeatIntervalSec"
     | "manualAlertConnectTimeoutSec"

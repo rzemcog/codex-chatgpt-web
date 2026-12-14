@@ -377,7 +377,7 @@ class BrowserHost {
       manualAlertOnCompaction: true,
       manualAlertOnPostCompaction: true,
       manualAlertOnRetained: true,
-      manualAlertConnectTimeoutSec: 20,
+      manualAlertConnectTimeoutSec: 60,
       manualAlertOsNotification: true,
       manualAlertFlashFrame: false,
     }),
@@ -389,6 +389,7 @@ class BrowserHost {
       mcpSilenceEnabled: false,
       mcpSilenceSec: 90,
       osNotificationEnabled: true,
+      playSoundEnabled: false,
     }),
     emitOsNotification = defaultEmitOsNotification,
   }) {
@@ -699,7 +700,7 @@ class BrowserHost {
       ordinal,
       ...(customTitle ? { customTitle } : {}),
       label: customTitle || `ChatGPT ${ordinal}`,
-      turnNumber: 1,
+      turnNumber: turnNumber ?? 1,
       pageTitle: "ChatGPT",
       url: IDLE_BROWSER_URL,
       loading: true,
@@ -755,7 +756,7 @@ class BrowserHost {
     }
   }
 
-  createManualTurnTab(traceId, helperPid, conversationKey, prompt, manualSubmitTimeoutMs, turnKind = "initial") {
+  createManualTurnTab(traceId, helperPid, conversationKey, prompt, manualSubmitTimeoutMs, turnKind = "initial", turnNumber = undefined) {
     const maxTabs = typeof this.maxBrowserTabs === "function" ? this.maxBrowserTabs() : DEFAULT_MAX_BROWSER_TABS;
     while (this.turnTabs.size >= maxTabs
       && BrowserHost.prototype.evictOldestReclaimableTurnTab.call(this)) {
@@ -794,7 +795,7 @@ class BrowserHost {
       ordinal,
       ...(customTitle ? { customTitle } : {}),
       label: customTitle || `ChatGPT ${ordinal}`,
-      turnNumber: 1,
+      turnNumber: turnNumber ?? 1,
       pageTitle: "ChatGPT",
       url: this.getUseTemporaryChats() ? `${NEW_CHAT_URL}?temporary-chat=true` : NEW_CHAT_URL,
       loading: true,
@@ -1529,6 +1530,7 @@ class BrowserHost {
         ? Math.min(1800, Math.max(15, Math.round(raw.mcpSilenceSec)))
         : 90,
       osNotificationEnabled: raw?.osNotificationEnabled !== false,
+      playSoundEnabled: raw?.playSoundEnabled === true,
     };
   }
 
@@ -1566,6 +1568,7 @@ class BrowserHost {
         reason,
       });
       this.publishState?.(this.snapshot());
+      this.syncAlertState();
       if (this.unfinalizedDetectionSettings().osNotificationEnabled) {
         this.emitUnfinalizedOsNotification(tab);
       }
@@ -1642,6 +1645,7 @@ class BrowserHost {
       }
     }
     if (changed) this.publishState?.(this.snapshot());
+    this.syncAlertState();
   }
 
   dismissUnfinalizedWarning(tabId) {
@@ -1654,7 +1658,10 @@ class BrowserHost {
       tab.lastMcpActivityAt = Date.now();
       this.armUnfinalizedMcpSilenceTimer(tab);
     }
-    if (changed) this.publishState?.(this.snapshot());
+    if (changed) {
+      this.publishState?.(this.snapshot());
+      this.syncAlertState();
+    }
     return this.snapshot();
   }
 
@@ -2532,19 +2539,38 @@ class BrowserHost {
   }
 
   alertStateSnapshot() {
+    const unfinalizedPlaySound = this.unfinalizedDetectionSettings().playSoundEnabled;
+    const priority = ["unfinalized", "connect-warning", "compaction", "post-compaction", "retained", "initial"];
     const tabs = [];
     for (const tab of this.turnTabs.values()) {
-      if (tab.interactionMode === "manual" && tab.alertNeedsAttention === true) {
-        tabs.push({
-          tabId: tab.id,
-          title: tab.label,
-          turnKind: tab.manualTurnKind || "initial",
-          connectWarning: tab.alertConnectWarning === true,
-        });
-      }
+      if (tab.interactionMode !== "manual") continue;
+      const isUnfinalizedAlert = unfinalizedPlaySound
+        && tab.manualState === "running"
+        && tab.unfinalizedSuspected === true;
+      const isAttentionAlert = tab.alertNeedsAttention === true;
+      if (!isAttentionAlert && !isUnfinalizedAlert) continue;
+      tabs.push({
+        tabId: tab.id,
+        title: tab.label,
+        turnKind: tab.manualTurnKind || "initial",
+        connectWarning: tab.alertConnectWarning === true,
+        ...(isUnfinalizedAlert ? { unfinalized: true } : {}),
+      });
+    }
+    let activeEvent = null;
+    if (tabs.length > 0) {
+      const events = tabs.map((item) => (
+        item.unfinalized
+          ? "unfinalized"
+          : item.connectWarning
+            ? "connect-warning"
+            : item.turnKind
+      ));
+      activeEvent = priority.find((key) => events.includes(key)) ?? events[0];
     }
     return {
       active: tabs.length > 0,
+      activeEvent,
       tabs,
     };
   }
@@ -2650,6 +2676,7 @@ class BrowserHost {
           entry.resumePrompt,
           entry.compaction,
           entry.turnKind,
+          entry.turnNumber,
         );
         this.removeManualTurnQueueEntry(entry);
         resolve(lease);
@@ -2670,7 +2697,7 @@ class BrowserHost {
     compaction = false,
     options = {},
   ) {
-    const { signal, observerTimeoutMs = 35_000, turnKind } = options;
+    const { signal, observerTimeoutMs = 35_000, turnKind, turnNumber } = options;
     signal?.throwIfAborted();
     const queue = this.ensureManualTurnQueue();
     const existingEntry = queue.find(entry => entry.traceId === traceId);
@@ -2706,7 +2733,7 @@ class BrowserHost {
       }
       if (queue[0] === existingEntry) {
         try {
-          const lease = this.beginManualTurn(traceId, helperPid, prompt, conversationKey, resumePrompt, compaction, turnKind);
+          const lease = this.beginManualTurn(traceId, helperPid, prompt, conversationKey, resumePrompt, compaction, turnKind, turnNumber);
           this.removeManualTurnQueueEntry(existingEntry);
           return lease;
         } catch (error) {
@@ -2718,7 +2745,7 @@ class BrowserHost {
       }
     } else {
       try {
-        return this.beginManualTurn(traceId, helperPid, prompt, conversationKey, resumePrompt, compaction);
+        return this.beginManualTurn(traceId, helperPid, prompt, conversationKey, resumePrompt, compaction, turnKind, turnNumber);
       } catch (error) {
         if (error?.code !== "browser_tabs_full") throw error;
       }
@@ -2733,6 +2760,7 @@ class BrowserHost {
         resumePrompt,
         compaction,
         turnKind,
+        turnNumber,
         resolve: null,
         reject: null,
         signal: null,
@@ -2772,7 +2800,7 @@ class BrowserHost {
     });
   }
 
-  beginManualTurn(traceId, helperPid, prompt, conversationKey, resumePrompt, compaction = false, turnKind = undefined) {
+  beginManualTurn(traceId, helperPid, prompt, conversationKey, resumePrompt, compaction = false, turnKind = undefined, turnNumber = undefined) {
     if (this.manualOperation) {
       throw new Error(`ChatGPT browser is busy with ${this.manualOperation}`);
     }
@@ -2789,6 +2817,9 @@ class BrowserHost {
     if (turnKind !== undefined
       && !["initial", "compaction", "post-compaction", "retained"].includes(turnKind)) {
       throw new Error("Manual turn kind is invalid");
+    }
+    if (turnNumber !== undefined && (!Number.isInteger(turnNumber) || turnNumber < 1)) {
+      throw new Error("Manual turn number must be a positive integer");
     }
     const timerEnabled = compaction
       ? this.getManualCompactionSubmitTimerEnabled?.() !== false
@@ -2876,7 +2907,7 @@ class BrowserHost {
       this.clearTabAlertState(tab);
       tab.traceId = traceId;
       tab.helperPid = helperPid;
-      tab.turnNumber = (tab.turnNumber ?? 1) + 1;
+      tab.turnNumber = turnNumber ?? ((tab.turnNumber ?? 1) + 1);
       tab.status = "running";
       tab.loading = false;
       tab.message = "Paste the copied prompt, add any images yourself because Zero Risk cannot transfer them, choose a model and effort, then press Sent";
@@ -2900,6 +2931,7 @@ class BrowserHost {
         prompt,
         manualSubmitTimeoutMs,
         effectiveTurnKind,
+        turnNumber,
       );
       tab.manualCompaction = compaction;
       if (this.getAutoCopyManualPrompt?.() !== false) {
@@ -3010,7 +3042,7 @@ class BrowserHost {
       const alertSettings = this.getManualAlertSettings?.();
       if (alertSettings?.manualAlertsEnabled) {
         const rawSec = Number(alertSettings.manualAlertConnectTimeoutSec);
-        const timeoutSec = Number.isFinite(rawSec) ? Math.min(300, Math.max(5, Math.round(rawSec))) : 20;
+        const timeoutSec = Number.isFinite(rawSec) ? Math.min(300, Math.max(5, Math.round(rawSec))) : 60;
         tab.alertConnectTimer = setTimeout(() => {
           tab.alertConnectTimer = null;
           if (this.turnTabs.get(tab.id) !== tab) return;
@@ -3103,7 +3135,10 @@ class BrowserHost {
     const wasSuspected = tab.unfinalizedSuspected === true;
     this.clearUnfinalizedDetection(tab);
     this.armUnfinalizedMcpSilenceTimer(tab);
-    if (wasSuspected) this.publishState?.(this.snapshot());
+    if (wasSuspected) {
+      this.publishState?.(this.snapshot());
+      this.syncAlertState();
+    }
     return this.snapshot();
   }
 

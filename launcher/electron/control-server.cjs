@@ -214,6 +214,10 @@ class BrowserControlServer {
             && !["initial", "compaction", "post-compaction", "retained"].includes(body.turnKind)) {
             throw new Error("manual turn kind is invalid");
           }
+          if (body.turnNumber !== undefined
+            && (!Number.isInteger(body.turnNumber) || body.turnNumber < 1)) {
+            throw new Error("manual turn number is invalid");
+          }
           const acquisition = new AbortController();
           const onClose = () => {
             if (!response.writableFinished) acquisition.abort(new Error("Manual turn start caller disconnected"));
@@ -234,6 +238,7 @@ class BrowserControlServer {
                     signal: acquisition.signal,
                     observerTimeoutMs: MANUAL_SENT_OBSERVER_TIMEOUT_MS,
                     turnKind: body.turnKind,
+                    turnNumber: body.turnNumber,
                   },
                 )
               : host.beginManualTurn(
@@ -244,6 +249,7 @@ class BrowserControlServer {
                   body.resumePrompt,
                   body.compaction === true,
                   body.turnKind,
+                  body.turnNumber,
                 );
           } finally {
             response.off("close", onClose);
