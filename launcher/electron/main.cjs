@@ -1102,6 +1102,7 @@ function registerIpc({ logger, stateStore }) {
       const clamped = Math.min(12, Math.max(1, Math.round(value)));
       const next = stateStore.update({ maxBrowserTabs: clamped });
       if (browserHost) {
+        browserHost.writeDescriptor?.();
         browserHost.drainManualTurnQueue?.();
         send("launcher:browser-state", browserHost.snapshot());
       }
@@ -1109,6 +1110,7 @@ function registerIpc({ logger, stateStore }) {
     }
     const booleanKey = key === "keepRunningOnClose"
       || key === "showBrowserDuringTurns"
+      || key === "multiRowBrowserTabs"
       || key === "manualSubmitTimerEnabled"
       || key === "manualCompactionSubmitTimerEnabled"
       || key === "autoCopyManualPrompt";

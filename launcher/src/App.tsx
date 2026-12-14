@@ -384,12 +384,14 @@ function LauncherShell({
   const [alertState, setAlertState] = useState<ManualAlertState>(
     () => snapshot.alertState ?? { active: false, activeEvent: null, tabs: [] },
   );
+  const [allTabsMenuOpen, setAllTabsMenuOpen] = useState(false);
   const soundEngineRef = useRef<AlertSoundEngine | null>(null);
   if (!soundEngineRef.current) soundEngineRef.current = new AlertSoundEngine();
   const browserSlotRef = useCallback((node: HTMLDivElement | null) => setBrowserSlot(node), []);
   const browserSurfaceActive = surface === "browser"
     && !(compactSidebar && sidebarOpen)
-    && !biggerContextRecommendationOpen;
+    && !biggerContextRecommendationOpen
+    && !allTabsMenuOpen;
   const needsBrowser = snapshot.state.browserInteractionMode === "automatic"
     && browser?.authenticated !== true;
   const needsSetup = !needsBrowser && !interactionSetupComplete;
@@ -721,13 +723,16 @@ function LauncherShell({
           >
             {surface === "browser" ? (
               <BrowserSurface
+                allTabsMenuOpen={allTabsMenuOpen}
                 autoCopyManualPrompt={snapshot.state.autoCopyManualPrompt}
                 browser={browser}
                 browserSlotRef={browserSlotRef}
                 copy={copy}
                 interactionMode={snapshot.state.browserInteractionMode}
+                multiRowBrowserTabs={snapshot.state.multiRowBrowserTabs}
                 operation={operation}
                 platform={snapshot.platform}
+                setAllTabsMenuOpen={setAllTabsMenuOpen}
                 setError={setError}
               />
             ) : null}
@@ -887,22 +892,28 @@ function SidebarItem({
 }
 
 function BrowserSurface({
+  allTabsMenuOpen = false,
   autoCopyManualPrompt = true,
   browser,
   browserSlotRef,
   copy,
   interactionMode,
+  multiRowBrowserTabs = false,
   operation,
   platform,
+  setAllTabsMenuOpen = () => {},
   setError,
 }: {
+  allTabsMenuOpen?: boolean;
   autoCopyManualPrompt?: boolean;
   browser: BrowserState | null;
   browserSlotRef: (node: HTMLDivElement | null) => void;
   copy: Copy;
   interactionMode: BrowserInteractionMode;
+  multiRowBrowserTabs?: boolean;
   operation: OperationState | null;
   platform: string;
+  setAllTabsMenuOpen?: (open: boolean) => void;
   setError: (error: string | null) => void;
 }) {
   const [passkeyStarting, setPasskeyStarting] = useState(false);
@@ -911,6 +922,29 @@ function BrowserSurface({
   const [editingTitle, setEditingTitle] = useState("");
   const editInputRef = useRef<HTMLInputElement>(null);
   const cancelEditRef = useRef(false);
+  const tabScrollRef = useRef<HTMLDivElement>(null);
+  const activeTabId = browser?.tabs.find((tab) => tab.active)?.id;
+
+  useEffect(() => {
+    if (multiRowBrowserTabs) {
+      setAllTabsMenuOpen(false);
+      return;
+    }
+    if (!activeTabId) return;
+    const container = tabScrollRef.current;
+    if (!container) return;
+    const activeEl = container.querySelector<HTMLElement>('[aria-selected="true"]');
+    activeEl?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
+  }, [activeTabId, multiRowBrowserTabs, setAllTabsMenuOpen]);
+
+  useEffect(() => {
+    if (!allTabsMenuOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setAllTabsMenuOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [allTabsMenuOpen, setAllTabsMenuOpen]);
   const passkeyPhase = browser?.passkeyPhase;
   const passkeyActive = passkeyStarting || Boolean(passkeyPhase);
   const visible = browser?.visible === true;
@@ -1044,7 +1078,23 @@ function BrowserSurface({
 
   return (
     <section className="browser-surface">
-      <div className="browser-tab-strip" title={copy.browserTabLimit}>
+      <div
+        className={`browser-tab-strip${multiRowBrowserTabs ? " is-multi-row" : ""}${platform === "win32" ? " is-win32" : ""}`}
+        title={copy.browserTabLimit}
+      >
+        <div
+          className="browser-tab-scroll"
+          onWheel={(event) => {
+            if (multiRowBrowserTabs) return;
+            const container = tabScrollRef.current;
+            if (!container || container.scrollWidth <= container.clientWidth) return;
+            if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
+              event.preventDefault();
+              container.scrollBy({ left: event.deltaY, behavior: "smooth" });
+            }
+          }}
+          ref={tabScrollRef}
+        >
         {(browser?.tabs ?? []).map((tab) => {
           const displayTitle = tab.customTitle ?? browserTabTitleFromTitle(tab.title, copy);
           const turnLabel = tab.turnNumber ? copy.tabTurn.replace("{n}", String(tab.turnNumber)) : null;
@@ -1121,6 +1171,62 @@ function BrowserSurface({
             </div>
           );
         })}
+        </div>
+        {!multiRowBrowserTabs ? (
+          <div className={`all-tabs-menu${allTabsMenuOpen ? " is-open" : ""}`}>
+            <button
+              aria-expanded={allTabsMenuOpen}
+              aria-haspopup="listbox"
+              aria-label={copy.allBrowserTabs}
+              className="all-tabs-trigger"
+              onClick={() => setAllTabsMenuOpen(!allTabsMenuOpen)}
+              title={copy.allBrowserTabs}
+              type="button"
+            >
+              <span aria-hidden="true">▼</span>
+              <span>{(browser?.tabs ?? []).length}</span>
+            </button>
+            {allTabsMenuOpen ? (
+              <>
+                <div className="all-tabs-scrim" onClick={() => setAllTabsMenuOpen(false)} />
+                <div aria-label={copy.allBrowserTabs} className="all-tabs-panel" role="listbox">
+                  {(browser?.tabs ?? []).map((tab) => {
+                    const displayTitle = tab.customTitle ?? browserTabTitleFromTitle(tab.title, copy);
+                    return (
+                      <button
+                        aria-selected={tab.active}
+                        className={`all-tabs-item${tab.active ? " is-active" : ""}`}
+                        key={tab.id}
+                        onClick={() => {
+                          setAllTabsMenuOpen(false);
+                          void selectTab(tab.id);
+                        }}
+                        role="option"
+                        type="button"
+                      >
+                        {tab.loading ? <i className="tab-spinner" /> : <StateDot state={browserTabTone(tab.status)} />}
+                        <span className="all-tabs-item-title">{displayTitle}</span>
+                        {tab.alertNeedsAttention || tab.alertConnectWarning ? (
+                          <span
+                            className={`tab-alert-badge${tab.alertConnectWarning ? " is-warning" : ""}`}
+                            title={tab.alertConnectWarning
+                              ? copy.manualAlertTabConnectWarningBadge
+                              : copy.manualAlertTabAttentionBadge}
+                          />
+                        ) : null}
+                        {tab.unfinalizedSuspected ? (
+                          <span className="browser-tab-badge" title={copy.manualUnfinalizedTitle}>
+                            {copy.manualUnfinalizedBadge}
+                          </span>
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            ) : null}
+          </div>
+        ) : null}
         <div className="browser-tab-drag draggable" />
       </div>
       <div className="browser-toolbar">
@@ -2137,6 +2243,15 @@ function SettingsSurface({
             ))}
           </select>
         </SettingRow>
+        <SettingRow body={copy.multiRowBrowserTabsBody} label={copy.multiRowBrowserTabs}>
+          <Switch
+            checked={snapshot.state.multiRowBrowserTabs}
+            disabled={busy}
+            onChange={(checked) => void api!.setPreference("multiRowBrowserTabs", checked)
+              .then(updateState)
+              .catch((cause) => setError(messageOf(cause)))}
+          />
+        </SettingRow>
         <SettingRow
           body={snapshot.state.browserInteractionMode === "manual"
             ? copy.manualBiggerContextUnavailable
@@ -2424,6 +2539,15 @@ function SettingsSurface({
             <option value="repeat">{copy.manualAlertModeRepeat}</option>
             <option value="continuous">{copy.manualAlertModeContinuous}</option>
           </select>
+        </SettingRow>
+        <SettingRow body={copy.multiRowBrowserTabsBody} label={copy.multiRowBrowserTabs}>
+          <Switch
+            checked={snapshot.state.multiRowBrowserTabs}
+            disabled={busy}
+            onChange={(checked) => void api!.setPreference("multiRowBrowserTabs", checked)
+              .then(updateState)
+              .catch((cause) => setError(messageOf(cause)))}
+          />
         </SettingRow>
         {snapshot.state.manualAlertMode === "repeat" ? (
           <SettingRow body={copy.manualAlertRepeatIntervalBody} label={copy.manualAlertRepeatInterval}>

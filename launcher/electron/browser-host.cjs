@@ -4010,6 +4010,7 @@ class BrowserHost {
       idleUrl: IDLE_BROWSER_URL,
       surfaceId: this.surfaceId,
       surfaceTargets,
+      maxTabs: typeof this.maxBrowserTabs === "function" ? this.maxBrowserTabs() : DEFAULT_MAX_BROWSER_TABS,
       createdAt: new Date().toISOString(),
     };
     writePrivateFileAtomic(this.descriptorPath, `${JSON.stringify(descriptor, null, 2)}\n`);

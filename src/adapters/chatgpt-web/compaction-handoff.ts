@@ -404,6 +404,7 @@ export interface StructuredCompactionOwner {
 const structuredCompactionRuns = new Map<string, CachedCompactionRun>();
 const structuredCompactionOwners = new Map<string, Promise<void>>();
 const structuredCompactionInterruptions = new Map<string, StructuredCompactionInterruption>();
+const structuredCompactionAttempts = new Map<string, { count: number; updatedAt: number }>();
 const STRUCTURED_COMPACTION_RUN_TTL_MS = 30 * 60_000;
 
 function nativeTurnIdentityKey(threadId: string, turnId: string): string {
@@ -446,7 +447,21 @@ function pruneStructuredCompactionRuns(): void {
   for (const [candidate, run] of structuredCompactionRuns) {
     if (!run.active && run.createdAt < cutoff) structuredCompactionRuns.delete(candidate);
   }
+  for (const [candidate, attempt] of structuredCompactionAttempts) {
+    if (attempt.updatedAt < cutoff && !structuredCompactionRuns.has(candidate)) {
+      structuredCompactionAttempts.delete(candidate);
+    }
+  }
   pruneStructuredCompactionInterruptions(now);
+}
+
+/** Return a 1-based attempt number for a compaction execution key so retries never collide with cancelled trace ids. */
+export function nextStructuredCompactionAttempt(key: string): number {
+  pruneStructuredCompactionRuns();
+  const now = Date.now();
+  const next = (structuredCompactionAttempts.get(key)?.count ?? 0) + 1;
+  structuredCompactionAttempts.set(key, { count: next, updatedAt: now });
+  return next;
 }
 
 /** Return the canonical result of an exact compact request, even after its source was retired. */

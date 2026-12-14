@@ -10,6 +10,7 @@ import { ChatGptBrowserWorker, chatGptSuspensionClock } from "../src/adapters/ch
 import { ChatGptCompactionHandoffAccepted, ChatGptWebAdapterError, chatGptRetainedConversationUnavailableError } from "../src/adapters/chatgpt-web/adapter-error";
 import {
   MAX_COMPACTION_HANDOFF_TIMEOUT_MS,
+  nextStructuredCompactionAttempt,
   cancelAllStructuredCompactions,
   cancelStructuredCompactionNativeTurn,
   cancelStructuredCompactionTrace,
@@ -1970,6 +1971,57 @@ test("finishing the previous response does not consume the retained checkpoint's
   }
 });
 
+test("nextStructuredCompactionAttempt increments per key so retries avoid cancelled trace id collisions", () => {
+  const key = `compaction-retry-${Date.now()}-${Math.random()}`;
+  expect(nextStructuredCompactionAttempt(key)).toBe(1);
+  expect(nextStructuredCompactionAttempt(key)).toBe(2);
+  expect(nextStructuredCompactionAttempt(key)).toBe(3);
+});
+
+test("ChatGptTurnSessions respects custom maxActiveSessions above default 5", () => {
+  try {
+    for (let index = 0; index < 7; index++) {
+      const key = `custom-limit-${Date.now()}-${index}`;
+      chatGptTurnSessions.getOrCreate(
+        key,
+        () => ({
+          mode: "read-only",
+          browser: new Promise<string>(() => {}),
+          physicalSettlement: new Promise<void>(() => {}),
+          trace: new ChatGptTraceFeed(),
+          text: new ChatGptTextFeed(),
+          cancel: () => {},
+        }),
+        `trace-${index}`,
+        `owner-${index}`,
+        `turn-${index}`,
+        `thread-${index}`,
+        undefined,
+        8,
+      );
+    }
+    expect(() => chatGptTurnSessions.getOrCreate(
+      `custom-limit-overflow-${Date.now()}`,
+      () => ({
+        mode: "read-only",
+        browser: new Promise<string>(() => {}),
+        physicalSettlement: new Promise<void>(() => {}),
+        trace: new ChatGptTraceFeed(),
+        text: new ChatGptTextFeed(),
+        cancel: () => {},
+      }),
+      "trace-overflow",
+      "owner-overflow",
+      "turn-overflow",
+      "thread-overflow",
+      undefined,
+      7,
+    )).toThrow("ChatGPT Web supports at most 7 simultaneous browser turns");
+  } finally {
+    chatGptTurnSessions.clear();
+  }
+});
+
 test.each([false, true])("compaction source progress renews waiting, but silent source still expires (%s)", async live => {
   const root = mkdtempSync(join(shortSocketTempRoot(), "cgw-retained-progress-"));
   const provider: CodexProviderConfig = {
@@ -2034,5 +2086,56 @@ test.each([false, true])("compaction source progress renews waiting, but silent 
     chatGptTurnSessions.clear();
     await broker.close();
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("nextStructuredCompactionAttempt increments per key so retries avoid cancelled trace id collisions", () => {
+  const key = `compaction-retry-${Date.now()}-${Math.random()}`;
+  expect(nextStructuredCompactionAttempt(key)).toBe(1);
+  expect(nextStructuredCompactionAttempt(key)).toBe(2);
+  expect(nextStructuredCompactionAttempt(key)).toBe(3);
+});
+
+test("ChatGptTurnSessions respects custom maxActiveSessions above default 5", () => {
+  try {
+    for (let index = 0; index < 7; index++) {
+      const key = `custom-limit-${Date.now()}-${index}`;
+      chatGptTurnSessions.getOrCreate(
+        key,
+        () => ({
+          mode: "read-only",
+          browser: new Promise<string>(() => {}),
+          physicalSettlement: new Promise<void>(() => {}),
+          trace: new ChatGptTraceFeed(),
+          text: new ChatGptTextFeed(),
+          cancel: () => {},
+        }),
+        `trace-${index}`,
+        `owner-${index}`,
+        `turn-${index}`,
+        `thread-${index}`,
+        undefined,
+        8,
+      );
+    }
+    expect(() => chatGptTurnSessions.getOrCreate(
+      `custom-limit-overflow-${Date.now()}`,
+      () => ({
+        mode: "read-only",
+        browser: new Promise<string>(() => {}),
+        physicalSettlement: new Promise<void>(() => {}),
+        trace: new ChatGptTraceFeed(),
+        text: new ChatGptTextFeed(),
+        cancel: () => {},
+      }),
+      "trace-overflow",
+      "owner-overflow",
+      "turn-overflow",
+      "thread-overflow",
+      undefined,
+      7,
+    )).toThrow("ChatGPT Web supports at most 7 simultaneous browser turns");
+  } finally {
+    chatGptTurnSessions.clear();
   }
 });

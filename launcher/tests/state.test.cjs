@@ -76,6 +76,7 @@ test("launcher state persists onboarding, language, and autostart atomically", (
       keepRunningOnClose: true,
       showBrowserDuringTurns: true,
       maxBrowserTabs: 5,
+      multiRowBrowserTabs: false,
       autoApproveToolCalls: false,
       browserInteractionMode: "automatic",
       experimentalBiggerContext: false,
@@ -133,6 +134,7 @@ test("launcher state persists onboarding, language, and autostart atomically", (
       keepRunningOnClose: false,
       showBrowserDuringTurns: true,
       maxBrowserTabs: 5,
+      multiRowBrowserTabs: false,
       autoApproveToolCalls: false,
       browserInteractionMode: "automatic",
       experimentalBiggerContext: false,
@@ -241,6 +243,7 @@ test("persisted sidebar corruption is repaired without changing the rest of laun
       keepRunningOnClose: true,
       showBrowserDuringTurns: true,
       maxBrowserTabs: 5,
+      multiRowBrowserTabs: false,
       autoApproveToolCalls: false,
       browserInteractionMode: "automatic",
       experimentalBiggerContext: false,
@@ -553,6 +556,22 @@ test("manual alert settings default, clamp bounds, and repair invalid persisted 
     assert.equal(repaired.manualAlertMode, "repeat");
     assert.equal(repaired.manualAlertRepeatIntervalSec, 300);
     assert.equal(repaired.manualAlertConnectTimeoutSec, 5);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("multiRowBrowserTabs defaults to false, persists boolean updates, and repairs invalid values", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-web-gpt-multirow-"));
+  const file = path.join(root, "state.json");
+  try {
+    const store = createStateStore(file);
+    assert.equal(store.read().multiRowBrowserTabs, false);
+    assert.equal(store.update({ multiRowBrowserTabs: true }).multiRowBrowserTabs, true);
+    assert.equal(createStateStore(file).read().multiRowBrowserTabs, true);
+
+    fs.writeFileSync(file, JSON.stringify({ version: 1, multiRowBrowserTabs: "yes" }));
+    assert.equal(createStateStore(file).read().multiRowBrowserTabs, false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

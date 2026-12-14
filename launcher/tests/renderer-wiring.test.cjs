@@ -402,7 +402,7 @@ test("Bigger Context startup recommendation reuses the persisted setting and set
     appSource,
     /const \[biggerContextRecommendationOpen, setBiggerContextRecommendationOpen\] = useState\([\s\S]*?snapshot\.state\.browserInteractionMode === "automatic"[\s\S]*?snapshot\.state\.coreSetupComplete === true[\s\S]*?snapshot\.state\.biggerContextAvailable === true[\s\S]*?!snapshot\.state\.experimentalBiggerContext,/,
   );
-  assert.match(appSource, /&& !biggerContextRecommendationOpen;/);
+  assert.match(appSource, /&& !biggerContextRecommendationOpen\s*&& !allTabsMenuOpen;/);
   assert.match(appSource, /updateState\(await api!\.setBiggerContext\(enabled\)\)/);
   assert.match(
     appSource,
@@ -979,4 +979,76 @@ test("catalog recovery clears its error banner but preserves a newer unrelated f
   callback({ name: "setup", status: "failed", message: "Setup error" });
   callback({ name: "catalog-verification", status: "completed", message: "Loaded" });
   assert.equal(error, "Setup error");
+});
+
+test("BrowserSurface renders Windows right padding, horizontal scroll + all-tabs dropdown, and multi-row mode", () => {
+  const ts = require("typescript");
+  const vm = require("node:vm");
+  const transpile = (source, fileName) => ts.transpileModule(source, {
+    fileName, compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS,
+      jsx: ts.JsxEmit.React, jsxFactory: "element", jsxFragmentFactory: "Fragment" },
+  }).outputText;
+  const translated = { exports: {} };
+  vm.runInNewContext(transpile(fs.readFileSync(path.join(launcherRoot, "src", "i18n.ts"), "utf8"), "i18n.ts"), translated);
+  const copy = translated.exports.copyFor("en");
+  const hooks = [];
+  let cursor = 0;
+  let selectedTab;
+  const sandbox = {
+    element: (type, props, ...children) => ({ type, props: props ?? {}, children }), Fragment: "Fragment",
+    useState: initial => { const index = cursor++; if (!(index in hooks)) hooks[index] = initial;
+      return [hooks[index], value => { hooks[index] = value; }]; },
+    useEffect() {},
+    useRef: initial => ({ current: initial }),
+    browserTabTitleFromTitle: title => title || "ChatGPT",
+    browserTabTone: () => "ready",
+    formatBrowserAddress: url => url || "",
+    messageOf: String,
+    api: { selectBrowserTab: async id => { selectedTab = id; return { tabs: [] }; } },
+  };
+  for (const name of ["BrandMark", "StateDot", "Icon", "IconButton", "PrimaryButton", "SecondaryButton"]) sandbox[name] = name;
+  const surfaceCode = appSource.slice(appSource.indexOf("function BrowserSurface("), appSource.indexOf("function SetupSurface("));
+  vm.runInNewContext(transpile(surfaceCode, "browser-surface.tsx") + "\nrender = BrowserSurface;", sandbox);
+  const visit = tree => Array.isArray(tree) ? tree.flatMap(visit) : tree && typeof tree === "object"
+    ? [tree, ...visit(tree.children ?? [])] : [];
+  const tabs = [
+    { id: "t1", title: "Tab One", active: true, status: "ready", closable: true },
+    { id: "t2", title: "Tab Two", active: false, status: "running", closable: true, alertNeedsAttention: true },
+  ];
+  const render = (overrides = {}) => {
+    cursor = 0;
+    return visit(sandbox.render({
+      browser: { tabs, authenticated: true, visible: true, status: "ready", zoomFactor: 1 },
+      browserSlotRef() {},
+      copy,
+      interactionMode: "automatic",
+      operation: null,
+      platform: "win32",
+      setError() {},
+      ...overrides,
+    }));
+  };
+
+  let allTabsOpen = false;
+  let nodes = render({ allTabsMenuOpen: allTabsOpen, setAllTabsMenuOpen: value => { allTabsOpen = value; }, multiRowBrowserTabs: false });
+  const strip = nodes.find(node => typeof node.props.className === "string" && node.props.className.includes("browser-tab-strip"));
+  assert.ok(strip.props.className.includes("is-win32"));
+  assert.ok(!strip.props.className.includes("is-multi-row"));
+  assert.ok(nodes.some(node => node.props.className === "browser-tab-scroll"));
+  const trigger = nodes.find(node => node.props.className === "all-tabs-trigger");
+  assert.ok(trigger);
+  trigger.props.onClick();
+  assert.equal(allTabsOpen, true);
+
+  nodes = render({ allTabsMenuOpen: true, setAllTabsMenuOpen: value => { allTabsOpen = value; }, multiRowBrowserTabs: false });
+  const items = nodes.filter(node => typeof node.props.className === "string" && node.props.className.split(" ").includes("all-tabs-item"));
+  assert.equal(items.length, 2);
+  items[1].props.onClick();
+  assert.equal(allTabsOpen, false);
+  assert.equal(selectedTab, "t2");
+
+  nodes = render({ multiRowBrowserTabs: true });
+  const multiStrip = nodes.find(node => typeof node.props.className === "string" && node.props.className.includes("browser-tab-strip"));
+  assert.ok(multiStrip.props.className.includes("is-multi-row"));
+  assert.ok(!nodes.some(node => node.props.className === "all-tabs-trigger"));
 });

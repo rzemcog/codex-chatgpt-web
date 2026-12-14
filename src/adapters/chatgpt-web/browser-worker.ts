@@ -91,6 +91,7 @@ import {
   LAUNCHER_TURN_HEARTBEAT_INTERVAL_MS,
   LAUNCHER_TURN_HEARTBEAT_TIMEOUT_MS,
   notifyLauncherTurn,
+  readLauncherBrowserHostMaxTabs,
 } from "../../launcher-browser-host";
 import { checkChatGptWebTransport } from "./transport-budget";
 import { LauncherBrowserHelperClient } from "./launcher-helper-client";
@@ -1934,9 +1935,12 @@ export class ChatGptBrowserWorker {
     if (this.activeRuns.has(turn.traceId)) {
       return Promise.reject(new Error(`Duplicate ChatGPT web browser turn: ${turn.traceId}`));
     }
-    if (this.activeRuns.size >= MAX_CHATGPT_BROWSER_TABS) {
+    const maxTabs = this.config.browserHost === "launcher"
+      ? readLauncherBrowserHostMaxTabs(this.config.browserHostDescriptorPath, MAX_CHATGPT_BROWSER_TABS)
+      : MAX_CHATGPT_BROWSER_TABS;
+    if (this.activeRuns.size >= maxTabs) {
       return Promise.reject(new Error(
-        `ChatGPT Web supports at most ${MAX_CHATGPT_BROWSER_TABS} simultaneous browser turns; close or finish a browser tab before starting another`,
+        `ChatGPT Web supports at most ${maxTabs} simultaneous browser turns; close or finish a browser tab before starting another`,
       ));
     }
     const useHelper = this.config.browserHost === "launcher" && process.env.CODEX_CHATGPT_WEB_BROWSER_HELPER_PROCESS !== "1";

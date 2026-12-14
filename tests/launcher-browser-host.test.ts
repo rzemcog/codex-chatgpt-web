@@ -16,6 +16,7 @@ import {
   notifyLauncherTurn,
   markLauncherManualTurnStarted,
   readLauncherBrowserHostDescriptor,
+  readLauncherBrowserHostMaxTabs,
   releaseLauncherRetainedConversation,
   selectLauncherPage,
   startLauncherManualTurn,
@@ -713,4 +714,18 @@ test("manual Sent wait preserves typed timeout and cancellation signals", async 
       await new Promise<void>(resolveClose => server.close(() => resolveClose()));
     }
   }
+});
+
+test("readLauncherBrowserHostMaxTabs reads configured maxTabs and falls back safely", () => {
+  const path = descriptorFile();
+  const value = JSON.parse(readFileSync(path, "utf8"));
+  value.maxTabs = 9;
+  writeFileSync(path, `${JSON.stringify(value)}\n`, { mode: 0o600 });
+  expect(readLauncherBrowserHostMaxTabs(path, 5)).toBe(9);
+
+  value.maxTabs = 99;
+  writeFileSync(path, `${JSON.stringify(value)}\n`, { mode: 0o600 });
+  expect(readLauncherBrowserHostMaxTabs(path, 5)).toBe(5);
+  expect(readLauncherBrowserHostMaxTabs(undefined, 5)).toBe(5);
+  expect(readLauncherBrowserHostMaxTabs(`${path}.missing`, 5)).toBe(5);
 });
