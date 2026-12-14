@@ -5073,3 +5073,98 @@ test("unfinalized detection flags running manual tab on MCP silence and clears o
   assert.equal(tab.unfinalizedSuspected, false);
   assert.equal(tab.unfinalizedMcpSilenceTimer, null);
 });
+
+test("copyManualPrompt uses compaction connect timeout for compaction turns and ordinary timeout otherwise", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { fixture } = manualTurnFixture();
+  const alertNotices = [];
+  fixture.notifyManualAlert = payload => alertNotices.push(payload);
+  fixture.getManualAlertSettings = () => ({
+    manualAlertsEnabled: true,
+    manualAlertConnectTimeoutSec: 5,
+    manualAlertCompactionConnectTimeoutSec: 20,
+  });
+
+  const ordinary = fixture.beginManualTurn("manual_connect_ordinary", process.pid, "ordinary prompt", undefined, undefined, false);
+  fixture.copyManualPrompt(ordinary.tabId);
+  t.mock.timers.tick(4999);
+  assert.equal(fixture.turnTabs.get(ordinary.tabId).alertConnectWarning, false);
+  t.mock.timers.tick(1);
+  assert.equal(fixture.turnTabs.get(ordinary.tabId).alertConnectWarning, true);
+  assert.equal(alertNotices.length, 1);
+
+  const compaction = fixture.beginManualTurn("manual_connect_compact", process.pid, "compaction prompt", undefined, undefined, true);
+  fixture.copyManualPrompt(compaction.tabId);
+  t.mock.timers.tick(19_999);
+  assert.equal(fixture.turnTabs.get(compaction.tabId).alertConnectWarning, false);
+  t.mock.timers.tick(1);
+  assert.equal(fixture.turnTabs.get(compaction.tabId).alertConnectWarning, true);
+  assert.equal(alertNotices.length, 2);
+
+  fixture.muteManualAlert();
+  assert.equal(fixture.turnTabs.get(ordinary.tabId).alertConnectWarning, false);
+  assert.equal(fixture.turnTabs.get(compaction.tabId).alertConnectWarning, false);
+  clearTimeout(fixture.turnTabs.get(ordinary.tabId).manualDeadlineTimer);
+  clearTimeout(fixture.turnTabs.get(compaction.tabId).manualDeadlineTimer);
+});
+
+test("sent-state stream detection flags sent tab after grace period and muteManualAlert clears alerts without touching clipboard or aborting", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { host, tab, contents, notifications } = unfinalizedDetectionFixture({
+    sentStreamEnabled: true,
+    sentStreamGraceSec: 3,
+    osNotificationEnabled: true,
+  });
+  tab.manualState = "sent";
+  tab.alertNeedsAttention = false;
+  tab.alertConnectWarning = false;
+  let clipboardUntouched = true;
+  host.clipboard = { writeText() { clipboardUntouched = false; } };
+  const alertStates = [];
+  host.publishAlertState = state => alertStates.push(state);
+  host.syncAlertState = BrowserHost.prototype.syncAlertState;
+  host.alertStateSnapshot = BrowserHost.prototype.alertStateSnapshot;
+  host.clearTabAlertState = BrowserHost.prototype.clearTabAlertState;
+  host.muteManualAlert = BrowserHost.prototype.muteManualAlert;
+
+  assert.equal(host.handleManualConversationWebRequestCompleted({
+    webContentsId: contents.id,
+    url: "https://chatgpt.com/backend-api/f/conversation",
+  }), true);
+
+  t.mock.timers.tick(2999);
+  assert.equal(Boolean(tab.unfinalizedSuspected), false);
+  t.mock.timers.tick(1);
+  assert.equal(tab.alertConnectWarning, true);
+  assert.equal(tab.alertNeedsAttention, true);
+  assert.equal(tab.unfinalizedSuspected, true);
+  assert.equal(host.tabSnapshot(tab).unfinalizedSuspected, true);
+  assert.equal(notifications.length, 1);
+  assert.equal(alertStates.at(-1).active, true);
+
+  const afterMute = host.muteManualAlert(tab.id);
+  assert.equal(tab.alertConnectWarning, false);
+  assert.equal(tab.alertNeedsAttention, false);
+  assert.equal(tab.unfinalizedSuspected, false);
+  assert.equal(tab.manualState, "sent", "mute must not abort the turn");
+  assert.equal(clipboardUntouched, true, "mute must not touch clipboard");
+  assert.equal(afterMute.tabs[0].alertNeedsAttention, false);
+  assert.equal(alertStates.at(-1).active, false);
+});
+
+test("beginManualTurn respects focusWindowOnManualTurn setting", () => {
+  const { fixture } = manualTurnFixture();
+  let showWindowCount = 0;
+  fixture.showWindow = () => { showWindowCount += 1; };
+  let focusEnabled = false;
+  fixture.getFocusWindowOnManualTurn = () => focusEnabled;
+
+  const first = fixture.beginManualTurn("manual_focus_off", process.pid, "prompt 1");
+  assert.equal(showWindowCount, 0);
+  clearTimeout(fixture.turnTabs.get(first.tabId).manualDeadlineTimer);
+
+  focusEnabled = true;
+  const second = fixture.beginManualTurn("manual_focus_on", process.pid, "prompt 2");
+  assert.equal(showWindowCount, 1);
+  clearTimeout(fixture.turnTabs.get(second.tabId).manualDeadlineTimer);
+});

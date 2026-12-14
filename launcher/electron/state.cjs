@@ -26,10 +26,15 @@ const MANUAL_ALERT_REPEAT_MIN_SEC = 2;
 const MANUAL_ALERT_REPEAT_MAX_SEC = 300;
 const MANUAL_ALERT_CONNECT_TIMEOUT_MIN_SEC = 5;
 const MANUAL_ALERT_CONNECT_TIMEOUT_MAX_SEC = 300;
+const MANUAL_ALERT_COMPACTION_CONNECT_TIMEOUT_MIN_SEC = 5;
+const MANUAL_ALERT_COMPACTION_CONNECT_TIMEOUT_MAX_SEC = 600;
 const UNFINALIZED_WEB_REQUEST_GRACE_MIN_SEC = 1;
 const UNFINALIZED_WEB_REQUEST_GRACE_MAX_SEC = 120;
+const UNFINALIZED_SENT_STREAM_GRACE_MIN_SEC = 1;
+const UNFINALIZED_SENT_STREAM_GRACE_MAX_SEC = 120;
 const UNFINALIZED_MCP_SILENCE_MIN_SEC = 15;
 const UNFINALIZED_MCP_SILENCE_MAX_SEC = 1800;
+const TAB_INDICATOR_STYLES = new Set(["minimal", "vivid"]);
 
 function clampManualTimeoutSec(value) {
   return Math.min(MANUAL_TIMEOUT_MAX_SEC, Math.max(MANUAL_TIMEOUT_MIN_SEC, Math.round(value)));
@@ -60,10 +65,16 @@ const DEFAULT_STATE = Object.freeze({
   autoCopyManualPrompt: true,
   unfinalizedDetectWebRequest: false,
   unfinalizedWebRequestGraceSec: 5,
+  unfinalizedDetectSentStream: false,
+  unfinalizedSentStreamGraceSec: 5,
   unfinalizedDetectMcpSilence: false,
   unfinalizedMcpSilenceSec: 90,
   unfinalizedOsNotification: true,
   unfinalizedPlaySound: false,
+  tabIndicatorStyle: "vivid",
+  tabPulseOnlyWhenAwaitingUser: true,
+  taskbarAlertBadge: true,
+  focusWindowOnManualTurn: true,
   browserSmokePassed: false,
   browserSmokeVersion: null,
   sidebarOpen: true,
@@ -82,6 +93,7 @@ const DEFAULT_STATE = Object.freeze({
   manualAlertMode: "repeat",
   manualAlertRepeatIntervalSec: 10,
   manualAlertConnectTimeoutSec: 60,
+  manualAlertCompactionConnectTimeoutSec: 180,
   manualAlertOsNotification: true,
   manualAlertFlashFrame: false,
 });
@@ -162,9 +174,13 @@ function readState(filePath) {
       "manualCompactionSubmitTimerEnabled",
       "autoCopyManualPrompt",
       "unfinalizedDetectWebRequest",
+      "unfinalizedDetectSentStream",
       "unfinalizedDetectMcpSilence",
       "unfinalizedOsNotification",
       "unfinalizedPlaySound",
+      "tabPulseOnlyWhenAwaitingUser",
+      "taskbarAlertBadge",
+      "focusWindowOnManualTurn",
       "browserSmokePassed",
       "sidebarOpen",
       "manualAlertsEnabled",
@@ -187,6 +203,12 @@ function readState(filePath) {
       UNFINALIZED_WEB_REQUEST_GRACE_MIN_SEC,
       UNFINALIZED_WEB_REQUEST_GRACE_MAX_SEC,
       DEFAULT_STATE.unfinalizedWebRequestGraceSec,
+    );
+    state.unfinalizedSentStreamGraceSec = clampInteger(
+      state.unfinalizedSentStreamGraceSec,
+      UNFINALIZED_SENT_STREAM_GRACE_MIN_SEC,
+      UNFINALIZED_SENT_STREAM_GRACE_MAX_SEC,
+      DEFAULT_STATE.unfinalizedSentStreamGraceSec,
     );
     state.unfinalizedMcpSilenceSec = clampInteger(
       state.unfinalizedMcpSilenceSec,
@@ -243,6 +265,15 @@ function readState(filePath) {
       MANUAL_ALERT_CONNECT_TIMEOUT_MAX_SEC,
       DEFAULT_STATE.manualAlertConnectTimeoutSec,
     );
+    state.manualAlertCompactionConnectTimeoutSec = clampInt(
+      state.manualAlertCompactionConnectTimeoutSec,
+      MANUAL_ALERT_COMPACTION_CONNECT_TIMEOUT_MIN_SEC,
+      MANUAL_ALERT_COMPACTION_CONNECT_TIMEOUT_MAX_SEC,
+      DEFAULT_STATE.manualAlertCompactionConnectTimeoutSec,
+    );
+    if (!TAB_INDICATOR_STYLES.has(state.tabIndicatorStyle)) {
+      state.tabIndicatorStyle = DEFAULT_STATE.tabIndicatorStyle;
+    }
     for (const key of [
       "coreSetupComplete",
       "codexCatalogVerified",
@@ -355,6 +386,17 @@ function validateManualAlertSettingsPatch(patch) {
       DEFAULT_STATE.manualAlertConnectTimeoutSec,
     );
   }
+  if (Object.hasOwn(patch, "manualAlertCompactionConnectTimeoutSec")) {
+    if (!Number.isFinite(patch.manualAlertCompactionConnectTimeoutSec)) {
+      throw new Error("Invalid manual alert compaction connect timeout");
+    }
+    next.manualAlertCompactionConnectTimeoutSec = clampInt(
+      patch.manualAlertCompactionConnectTimeoutSec,
+      MANUAL_ALERT_COMPACTION_CONNECT_TIMEOUT_MIN_SEC,
+      MANUAL_ALERT_COMPACTION_CONNECT_TIMEOUT_MAX_SEC,
+      DEFAULT_STATE.manualAlertCompactionConnectTimeoutSec,
+    );
+  }
   return next;
 }
 
@@ -388,6 +430,8 @@ function createStateStore(filePath) {
 
 module.exports = {
   DEFAULT_MAX_BROWSER_TABS,
+  MANUAL_ALERT_COMPACTION_CONNECT_TIMEOUT_MAX_SEC,
+  MANUAL_ALERT_COMPACTION_CONNECT_TIMEOUT_MIN_SEC,
   MANUAL_ALERT_CONNECT_TIMEOUT_MAX_SEC,
   MANUAL_ALERT_CONNECT_TIMEOUT_MIN_SEC,
   MANUAL_ALERT_REPEAT_MAX_SEC,
@@ -401,6 +445,8 @@ module.exports = {
   SIDEBAR_MIN_WIDTH,
   UNFINALIZED_MCP_SILENCE_MAX_SEC,
   UNFINALIZED_MCP_SILENCE_MIN_SEC,
+  UNFINALIZED_SENT_STREAM_GRACE_MAX_SEC,
+  UNFINALIZED_SENT_STREAM_GRACE_MIN_SEC,
   UNFINALIZED_WEB_REQUEST_GRACE_MAX_SEC,
   UNFINALIZED_WEB_REQUEST_GRACE_MIN_SEC,
   clampInteger,

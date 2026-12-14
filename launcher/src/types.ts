@@ -93,10 +93,16 @@ export interface LauncherState {
   autoCopyManualPrompt: boolean;
   unfinalizedDetectWebRequest: boolean;
   unfinalizedWebRequestGraceSec: number;
+  unfinalizedDetectSentStream: boolean;
+  unfinalizedSentStreamGraceSec: number;
   unfinalizedDetectMcpSilence: boolean;
   unfinalizedMcpSilenceSec: number;
   unfinalizedOsNotification: boolean;
   unfinalizedPlaySound: boolean;
+  tabIndicatorStyle: "minimal" | "vivid";
+  tabPulseOnlyWhenAwaitingUser: boolean;
+  taskbarAlertBadge: boolean;
+  focusWindowOnManualTurn: boolean;
   sidebarOpen: boolean;
   sidebarWidth: number;
   browserSmokePassed?: boolean;
@@ -120,6 +126,7 @@ export interface LauncherState {
   manualAlertMode: ManualAlertMode;
   manualAlertRepeatIntervalSec: number;
   manualAlertConnectTimeoutSec: number;
+  manualAlertCompactionConnectTimeoutSec: number;
   manualAlertOsNotification: boolean;
   manualAlertFlashFrame: boolean;
 }
@@ -250,6 +257,7 @@ export interface LauncherApi {
   renameBrowserTab(tabId: string, title: string): Promise<BrowserState>;
   copyManualPrompt(tabId: string): Promise<BrowserState>;
   confirmManualSent(tabId: string): Promise<BrowserState>;
+  muteManualAlert(tabId?: string): Promise<BrowserState>;
   dismissUnfinalizedWarning(tabId: string): Promise<BrowserState>;
   openLogin(): Promise<BrowserState>;
   resetEmbeddedBrowserData(): Promise<BrowserState>;
@@ -298,9 +306,13 @@ export interface LauncherApi {
       | "manualCompactionSubmitTimerEnabled"
       | "autoCopyManualPrompt"
       | "unfinalizedDetectWebRequest"
+      | "unfinalizedDetectSentStream"
       | "unfinalizedDetectMcpSilence"
       | "unfinalizedOsNotification"
-      | "unfinalizedPlaySound",
+      | "unfinalizedPlaySound"
+      | "tabPulseOnlyWhenAwaitingUser"
+      | "taskbarAlertBadge"
+      | "focusWindowOnManualTurn",
     value: boolean,
   ): Promise<LauncherState>;
   setPreference(
@@ -309,8 +321,13 @@ export interface LauncherApi {
       | "manualCompactionSubmitTimeoutSec"
       | "maxBrowserTabs"
       | "unfinalizedWebRequestGraceSec"
+      | "unfinalizedSentStreamGraceSec"
       | "unfinalizedMcpSilenceSec",
     value: number,
+  ): Promise<LauncherState>;
+  setPreference(
+    key: "tabIndicatorStyle",
+    value: "minimal" | "vivid",
   ): Promise<LauncherState>;
   setManualAlertSettings(patch: Partial<Pick<
     LauncherState,
@@ -325,6 +342,7 @@ export interface LauncherApi {
     | "manualAlertMode"
     | "manualAlertRepeatIntervalSec"
     | "manualAlertConnectTimeoutSec"
+    | "manualAlertCompactionConnectTimeoutSec"
     | "manualAlertOsNotification"
     | "manualAlertFlashFrame"
   >>): Promise<LauncherState>;

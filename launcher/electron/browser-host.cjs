@@ -368,6 +368,7 @@ class BrowserHost {
     getManualCompactionSubmitTimerEnabled = () => true,
     getManualCompactionSubmitTimeoutSec = () => 120,
     getAutoCopyManualPrompt = () => true,
+    getFocusWindowOnManualTurn = () => true,
     getMaxBrowserTabs = () => DEFAULT_MAX_BROWSER_TABS,
     getCustomTabTitles = () => ({}),
     setCustomTabTitles = () => {},
@@ -378,6 +379,7 @@ class BrowserHost {
       manualAlertOnPostCompaction: true,
       manualAlertOnRetained: true,
       manualAlertConnectTimeoutSec: 60,
+      manualAlertCompactionConnectTimeoutSec: 180,
       manualAlertOsNotification: true,
       manualAlertFlashFrame: false,
     }),
@@ -386,6 +388,8 @@ class BrowserHost {
     getUnfinalizedDetectionSettings = () => ({
       webRequestEnabled: false,
       webRequestGraceSec: 5,
+      sentStreamEnabled: false,
+      sentStreamGraceSec: 5,
       mcpSilenceEnabled: false,
       mcpSilenceSec: 90,
       osNotificationEnabled: true,
@@ -427,6 +431,7 @@ class BrowserHost {
     this.getManualCompactionSubmitTimerEnabled = getManualCompactionSubmitTimerEnabled;
     this.getManualCompactionSubmitTimeoutSec = getManualCompactionSubmitTimeoutSec;
     this.getAutoCopyManualPrompt = getAutoCopyManualPrompt;
+    this.getFocusWindowOnManualTurn = getFocusWindowOnManualTurn;
     this.getMaxBrowserTabs = getMaxBrowserTabs;
     this.getCustomTabTitles = getCustomTabTitles;
     this.setCustomTabTitles = setCustomTabTitles;
@@ -649,7 +654,9 @@ class BrowserHost {
         canConfirmSent: tab.manualState === "awaiting-user",
         alertNeedsAttention: tab.alertNeedsAttention === true,
         alertConnectWarning: tab.alertConnectWarning === true,
-        ...(tab.manualState === "running" && tab.unfinalizedSuspected === true ? { unfinalizedSuspected: true } : {}),
+        ...((tab.manualState === "running" || tab.manualState === "sent") && tab.unfinalizedSuspected === true
+          ? { unfinalizedSuspected: true }
+          : {}),
       });
     }
     return snapshot;
@@ -1525,6 +1532,10 @@ class BrowserHost {
       webRequestGraceSec: Number.isFinite(raw?.webRequestGraceSec)
         ? Math.min(120, Math.max(1, Math.round(raw.webRequestGraceSec)))
         : 5,
+      sentStreamEnabled: raw?.sentStreamEnabled === true,
+      sentStreamGraceSec: Number.isFinite(raw?.sentStreamGraceSec)
+        ? Math.min(120, Math.max(1, Math.round(raw.sentStreamGraceSec)))
+        : 5,
       mcpSilenceEnabled: raw?.mcpSilenceEnabled === true,
       mcpSilenceSec: Number.isFinite(raw?.mcpSilenceSec)
         ? Math.min(1800, Math.max(15, Math.round(raw.mcpSilenceSec)))
@@ -1539,6 +1550,10 @@ class BrowserHost {
     if (tab.unfinalizedWebRequestTimer) {
       clearTimeout(tab.unfinalizedWebRequestTimer);
       tab.unfinalizedWebRequestTimer = null;
+    }
+    if (tab.unfinalizedSentStreamTimer) {
+      clearTimeout(tab.unfinalizedSentStreamTimer);
+      tab.unfinalizedSentStreamTimer = null;
     }
     if (tab.unfinalizedMcpSilenceTimer) {
       clearTimeout(tab.unfinalizedMcpSilenceTimer);
@@ -1598,16 +1613,48 @@ class BrowserHost {
 
   handleManualConversationWebRequestCompleted(details) {
     const settings = this.unfinalizedDetectionSettings();
-    if (!settings.webRequestEnabled) return false;
+    if (!settings.webRequestEnabled && !settings.sentStreamEnabled) return false;
     if (!details || !isChatGptConversationStreamUrl(details.url)) return false;
     const tab = [...(this.turnTabs?.values() ?? [])].find((candidate) => (
       candidate.interactionMode === "manual"
-      && candidate.manualState === "running"
+      && ((settings.webRequestEnabled && candidate.manualState === "running")
+        || (settings.sentStreamEnabled && candidate.manualState === "sent"))
       && candidate.view?.webContents
       && !candidate.view.webContents.isDestroyed?.()
       && candidate.view.webContents.id === details.webContentsId
     ));
     if (!tab) return false;
+    if (tab.manualState === "sent") {
+      if (tab.unfinalizedSentStreamTimer) {
+        clearTimeout(tab.unfinalizedSentStreamTimer);
+        tab.unfinalizedSentStreamTimer = null;
+      }
+      const graceMs = settings.sentStreamGraceSec * 1000;
+      tab.unfinalizedSentStreamTimer = setTimeout(() => {
+        tab.unfinalizedSentStreamTimer = null;
+        if (this.turnTabs?.get(tab.id) !== tab || tab.manualState !== "sent") return;
+        if (!this.unfinalizedDetectionSettings().sentStreamEnabled) return;
+        const wasFlagged = tab.unfinalizedSuspected === true
+          && tab.alertConnectWarning === true
+          && tab.alertNeedsAttention === true;
+        tab.alertConnectWarning = true;
+        tab.alertNeedsAttention = true;
+        tab.unfinalizedSuspected = true;
+        if (!wasFlagged) {
+          this.logger?.warn?.("browser.manual_sent_stream_unfinalized", {
+            tabId: tab.id,
+            traceId: tab.traceId,
+          });
+          this.publishState?.(this.snapshot());
+          this.syncAlertState();
+          if (this.unfinalizedDetectionSettings().osNotificationEnabled) {
+            this.emitUnfinalizedOsNotification(tab);
+          }
+        }
+      }, graceMs);
+      tab.unfinalizedSentStreamTimer.unref?.();
+      return true;
+    }
     if (tab.unfinalizedWebRequestTimer) {
       clearTimeout(tab.unfinalizedWebRequestTimer);
       tab.unfinalizedWebRequestTimer = null;
@@ -1629,6 +1676,19 @@ class BrowserHost {
     let changed = false;
     for (const tab of this.turnTabs?.values() ?? []) {
       if (tab.interactionMode !== "manual") continue;
+      if (tab.manualState === "sent") {
+        if (!settings.sentStreamEnabled) {
+          if (tab.unfinalizedSentStreamTimer) {
+            clearTimeout(tab.unfinalizedSentStreamTimer);
+            tab.unfinalizedSentStreamTimer = null;
+          }
+          if (tab.unfinalizedSuspected) {
+            tab.unfinalizedSuspected = false;
+            changed = true;
+          }
+        }
+        continue;
+      }
       if (tab.manualState !== "running") {
         if (tab.unfinalizedSuspected) changed = true;
         this.clearUnfinalizedDetection(tab);
@@ -2545,7 +2605,7 @@ class BrowserHost {
     for (const tab of this.turnTabs.values()) {
       if (tab.interactionMode !== "manual") continue;
       const isUnfinalizedAlert = unfinalizedPlaySound
-        && tab.manualState === "running"
+        && (tab.manualState === "running" || tab.manualState === "sent")
         && tab.unfinalizedSuspected === true;
       const isAttentionAlert = tab.alertNeedsAttention === true;
       if (!isAttentionAlert && !isUnfinalizedAlert) continue;
@@ -2873,7 +2933,7 @@ class BrowserHost {
       }
       sameTrace.helperPid = helperPid;
       this.selectedTabId = sameTrace.id;
-      this.showWindow();
+      if (this.getFocusWindowOnManualTurn?.() !== false) this.showWindow();
       this.show();
       this.publishState?.(this.snapshot());
       return {
@@ -2957,7 +3017,7 @@ class BrowserHost {
     }
     this.armManualTurnDeadline(tab);
     this.selectedTabId = tab.id;
-    this.showWindow();
+    if (this.getFocusWindowOnManualTurn?.() !== false) this.showWindow();
     this.show();
     this.publishState?.(this.snapshot());
     this.syncAlertState();
@@ -3041,8 +3101,13 @@ class BrowserHost {
     if (tab.manualState === "awaiting-user" || tab.manualState === "sent") {
       const alertSettings = this.getManualAlertSettings?.();
       if (alertSettings?.manualAlertsEnabled) {
-        const rawSec = Number(alertSettings.manualAlertConnectTimeoutSec);
-        const timeoutSec = Number.isFinite(rawSec) ? Math.min(300, Math.max(5, Math.round(rawSec))) : 60;
+        const isCompaction = tab.manualCompaction === true;
+        const rawSec = Number(isCompaction
+          ? alertSettings.manualAlertCompactionConnectTimeoutSec
+          : alertSettings.manualAlertConnectTimeoutSec);
+        const maxSec = isCompaction ? 600 : 300;
+        const fallbackSec = isCompaction ? 180 : 60;
+        const timeoutSec = Number.isFinite(rawSec) ? Math.min(maxSec, Math.max(5, Math.round(rawSec))) : fallbackSec;
         tab.alertConnectTimer = setTimeout(() => {
           tab.alertConnectTimer = null;
           if (this.turnTabs.get(tab.id) !== tab) return;
@@ -3071,6 +3136,38 @@ class BrowserHost {
     this.publishState?.(this.snapshot());
     this.syncAlertState();
     this.logger.info("browser.manual_prompt_copied", { tabId: tab.id, traceId: tab.traceId });
+    return this.snapshot();
+  }
+
+  muteManualAlert(tabId = null) {
+    const clearTab = (tab) => {
+      if (!tab || tab.interactionMode !== "manual") return;
+      this.clearTabAlertState(tab);
+      if (tab.unfinalizedWebRequestTimer) {
+        clearTimeout(tab.unfinalizedWebRequestTimer);
+        tab.unfinalizedWebRequestTimer = null;
+      }
+      if (tab.unfinalizedSentStreamTimer) {
+        clearTimeout(tab.unfinalizedSentStreamTimer);
+        tab.unfinalizedSentStreamTimer = null;
+      }
+      if (tab.unfinalizedMcpSilenceTimer) {
+        clearTimeout(tab.unfinalizedMcpSilenceTimer);
+        tab.unfinalizedMcpSilenceTimer = null;
+      }
+      tab.unfinalizedSuspected = false;
+    };
+    if (tabId !== null && tabId !== undefined) {
+      const tab = this.turnTabs.get(tabId);
+      if (!tab) throw new Error("Browser tab does not exist");
+      clearTab(tab);
+    } else {
+      for (const tab of this.turnTabs.values()) {
+        clearTab(tab);
+      }
+    }
+    this.publishState?.(this.snapshot());
+    this.syncAlertState();
     return this.snapshot();
   }
 

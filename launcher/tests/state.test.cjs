@@ -91,10 +91,16 @@ test("launcher state persists onboarding, language, and autostart atomically", (
       autoCopyManualPrompt: true,
       unfinalizedDetectWebRequest: false,
       unfinalizedWebRequestGraceSec: 5,
+      unfinalizedDetectSentStream: false,
+      unfinalizedSentStreamGraceSec: 5,
       unfinalizedDetectMcpSilence: false,
       unfinalizedMcpSilenceSec: 90,
       unfinalizedOsNotification: true,
       unfinalizedPlaySound: false,
+      tabIndicatorStyle: "vivid",
+      tabPulseOnlyWhenAwaitingUser: true,
+      taskbarAlertBadge: true,
+      focusWindowOnManualTurn: true,
       browserSmokePassed: false,
       browserSmokeVersion: null,
       sidebarOpen: true,
@@ -113,6 +119,7 @@ test("launcher state persists onboarding, language, and autostart atomically", (
       manualAlertMode: "repeat",
       manualAlertRepeatIntervalSec: 10,
       manualAlertConnectTimeoutSec: 60,
+      manualAlertCompactionConnectTimeoutSec: 180,
       manualAlertOsNotification: true,
       manualAlertFlashFrame: false,
     });
@@ -148,10 +155,16 @@ test("launcher state persists onboarding, language, and autostart atomically", (
       autoCopyManualPrompt: true,
       unfinalizedDetectWebRequest: false,
       unfinalizedWebRequestGraceSec: 5,
+      unfinalizedDetectSentStream: false,
+      unfinalizedSentStreamGraceSec: 5,
       unfinalizedDetectMcpSilence: false,
       unfinalizedMcpSilenceSec: 90,
       unfinalizedOsNotification: true,
       unfinalizedPlaySound: false,
+      tabIndicatorStyle: "vivid",
+      tabPulseOnlyWhenAwaitingUser: true,
+      taskbarAlertBadge: true,
+      focusWindowOnManualTurn: true,
       browserSmokePassed: true,
       browserSmokeVersion: "0.2.0",
       sidebarOpen: true,
@@ -170,6 +183,7 @@ test("launcher state persists onboarding, language, and autostart atomically", (
       manualAlertMode: "repeat",
       manualAlertRepeatIntervalSec: 10,
       manualAlertConnectTimeoutSec: 60,
+      manualAlertCompactionConnectTimeoutSec: 180,
       manualAlertOsNotification: true,
       manualAlertFlashFrame: false,
     });
@@ -256,10 +270,16 @@ test("persisted sidebar corruption is repaired without changing the rest of laun
       autoCopyManualPrompt: true,
       unfinalizedDetectWebRequest: false,
       unfinalizedWebRequestGraceSec: 5,
+      unfinalizedDetectSentStream: false,
+      unfinalizedSentStreamGraceSec: 5,
       unfinalizedDetectMcpSilence: false,
       unfinalizedMcpSilenceSec: 90,
       unfinalizedOsNotification: true,
       unfinalizedPlaySound: false,
+      tabIndicatorStyle: "vivid",
+      tabPulseOnlyWhenAwaitingUser: true,
+      taskbarAlertBadge: true,
+      focusWindowOnManualTurn: true,
       browserSmokePassed: false,
       browserSmokeVersion: null,
       sidebarOpen: true,
@@ -278,6 +298,7 @@ test("persisted sidebar corruption is repaired without changing the rest of laun
       manualAlertMode: "repeat",
       manualAlertRepeatIntervalSec: 10,
       manualAlertConnectTimeoutSec: 60,
+      manualAlertCompactionConnectTimeoutSec: 180,
       manualAlertOsNotification: true,
       manualAlertFlashFrame: false,
     });
@@ -553,6 +574,70 @@ test("manual alert settings default, clamp bounds, and repair invalid persisted 
     assert.equal(repaired.manualAlertMode, "repeat");
     assert.equal(repaired.manualAlertRepeatIntervalSec, 300);
     assert.equal(repaired.manualAlertConnectTimeoutSec, 5);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("compaction connect timeout, sent-stream detection, phase indicator, badge, and focus settings default and clamp", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-web-gpt-new-settings-"));
+  const file = path.join(root, "state.json");
+  try {
+    const store = createStateStore(file);
+    const initial = store.read();
+    assert.equal(initial.manualAlertCompactionConnectTimeoutSec, 180);
+    assert.equal(initial.unfinalizedDetectSentStream, false);
+    assert.equal(initial.unfinalizedSentStreamGraceSec, 5);
+    assert.equal(initial.tabIndicatorStyle, "vivid");
+    assert.equal(initial.tabPulseOnlyWhenAwaitingUser, true);
+    assert.equal(initial.taskbarAlertBadge, true);
+    assert.equal(initial.focusWindowOnManualTurn, true);
+
+    const validated = validateManualAlertSettingsPatch({
+      manualAlertCompactionConnectTimeoutSec: 999,
+    });
+    assert.deepEqual(validated, { manualAlertCompactionConnectTimeoutSec: 600 });
+    assert.throws(
+      () => validateManualAlertSettingsPatch({ manualAlertCompactionConnectTimeoutSec: Number.NaN }),
+      /Invalid manual alert compaction connect timeout/,
+    );
+
+    fs.writeFileSync(file, JSON.stringify({
+      version: 1,
+      manualAlertCompactionConnectTimeoutSec: 2,
+      unfinalizedDetectSentStream: "yes",
+      unfinalizedSentStreamGraceSec: 999,
+      tabIndicatorStyle: "neon",
+      tabPulseOnlyWhenAwaitingUser: 0,
+      taskbarAlertBadge: "no",
+      focusWindowOnManualTurn: null,
+    }));
+    const repaired = createStateStore(file).read();
+    assert.equal(repaired.manualAlertCompactionConnectTimeoutSec, 5);
+    assert.equal(repaired.unfinalizedDetectSentStream, false);
+    assert.equal(repaired.unfinalizedSentStreamGraceSec, 120);
+    assert.equal(repaired.tabIndicatorStyle, "vivid");
+    assert.equal(repaired.tabPulseOnlyWhenAwaitingUser, true);
+    assert.equal(repaired.taskbarAlertBadge, true);
+    assert.equal(repaired.focusWindowOnManualTurn, true);
+
+    store.update({
+      tabIndicatorStyle: "minimal",
+      tabPulseOnlyWhenAwaitingUser: false,
+      taskbarAlertBadge: false,
+      focusWindowOnManualTurn: false,
+      unfinalizedDetectSentStream: true,
+      unfinalizedSentStreamGraceSec: 12,
+      manualAlertCompactionConnectTimeoutSec: 240,
+    });
+    const reloaded = createStateStore(file).read();
+    assert.equal(reloaded.tabIndicatorStyle, "minimal");
+    assert.equal(reloaded.tabPulseOnlyWhenAwaitingUser, false);
+    assert.equal(reloaded.taskbarAlertBadge, false);
+    assert.equal(reloaded.focusWindowOnManualTurn, false);
+    assert.equal(reloaded.unfinalizedDetectSentStream, true);
+    assert.equal(reloaded.unfinalizedSentStreamGraceSec, 12);
+    assert.equal(reloaded.manualAlertCompactionConnectTimeoutSec, 240);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

@@ -44,6 +44,8 @@ const { createUpdateController } = require("./update.cjs");
 const {
   UNFINALIZED_MCP_SILENCE_MAX_SEC,
   UNFINALIZED_MCP_SILENCE_MIN_SEC,
+  UNFINALIZED_SENT_STREAM_GRACE_MAX_SEC,
+  UNFINALIZED_SENT_STREAM_GRACE_MIN_SEC,
   UNFINALIZED_WEB_REQUEST_GRACE_MAX_SEC,
   UNFINALIZED_WEB_REQUEST_GRACE_MIN_SEC,
   clampInteger,
@@ -243,6 +245,87 @@ function trayImage() {
   if (image.isEmpty()) throw new Error("The macOS menu-bar icon is missing or invalid");
   image.setTemplateImage(true);
   return image;
+}
+
+const BADGE_GLYPHS = {
+  "1": ["0010", "0110", "0010", "0010", "0010", "0010", "0111"],
+  "2": ["0110", "1001", "0001", "0010", "0100", "1000", "1111"],
+  "3": ["1110", "0001", "0001", "0110", "0001", "0001", "1110"],
+  "4": ["1001", "1001", "1001", "1111", "0001", "0001", "0001"],
+  "5": ["1111", "1000", "1000", "1110", "0001", "0001", "1110"],
+  "6": ["0110", "1000", "1000", "1110", "1001", "1001", "0110"],
+  "7": ["1111", "0001", "0010", "0010", "0100", "0100", "0100"],
+  "8": ["0110", "1001", "1001", "0110", "1001", "1001", "0110"],
+  "9": ["0110", "1001", "1001", "0111", "0001", "0001", "0110"],
+  "+": ["000", "010", "111", "010", "000"],
+};
+const taskbarBadgeCache = new Map();
+
+function createTaskbarBadgeIcon(label) {
+  const cached = taskbarBadgeCache.get(label);
+  if (cached) return cached;
+  const size = 24;
+  const buf = Buffer.alloc(size * size * 4);
+  const cx = 11.5;
+  const cy = 11.5;
+  const r = 10.5;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dist = Math.hypot(x - cx, y - cy);
+      if (dist > r + 0.5) continue;
+      const alpha = dist <= r - 0.5 ? 255 : Math.max(0, Math.min(255, Math.round((r + 0.5 - dist) * 255)));
+      const idx = (y * size + x) * 4;
+      buf[idx] = 68;     // B
+      buf[idx + 1] = 68; // G
+      buf[idx + 2] = 239;// R (#ef4444)
+      buf[idx + 3] = alpha;
+    }
+  }
+  const drawGlyph = (rows, ox, oy, scale) => {
+    for (let ry = 0; ry < rows.length; ry++) {
+      const row = rows[ry];
+      for (let rx = 0; rx < row.length; rx++) {
+        if (row[rx] !== "1") continue;
+        for (let sy = 0; sy < scale; sy++) {
+          for (let sx = 0; sx < scale; sx++) {
+            const px = ox + rx * scale + sx;
+            const py = oy + ry * scale + sy;
+            if (px < 0 || px >= size || py < 0 || py >= size) continue;
+            const idx = (py * size + px) * 4;
+            buf[idx] = 255;
+            buf[idx + 1] = 255;
+            buf[idx + 2] = 255;
+            buf[idx + 3] = 255;
+          }
+        }
+      }
+    }
+  };
+  if (label === "9+") {
+    drawGlyph(BADGE_GLYPHS["9"], 4, 5, 2);
+    drawGlyph(BADGE_GLYPHS["+"], 13, 7, 2);
+  } else if (BADGE_GLYPHS[label]) {
+    drawGlyph(BADGE_GLYPHS[label], 8, 5, 2);
+  }
+  const icon = nativeImage.createFromBitmap(buf, { width: size, height: size });
+  taskbarBadgeCache.set(label, icon);
+  return icon;
+}
+
+function updateTaskbarAlertBadge(alertState) {
+  if (process.platform !== "win32" || !mainWindow || mainWindow.isDestroyed()) return;
+  if (typeof mainWindow.setOverlayIcon !== "function") return;
+  const enabled = stateStore?.read?.()?.taskbarAlertBadge !== false;
+  const count = Array.isArray(alertState?.tabs) ? alertState.tabs.length : 0;
+  if (!enabled || count <= 0) {
+    mainWindow.setOverlayIcon(null, "");
+    return;
+  }
+  const label = count > 9 ? "9+" : String(count);
+  mainWindow.setOverlayIcon(
+    createTaskbarBadgeIcon(label),
+    `${count} alert${count === 1 ? "" : "s"}`,
+  );
 }
 
 const NATIVE_COPY = Object.freeze({
@@ -676,6 +759,7 @@ function registerIpc({ logger, stateStore }) {
   handle("launcher:browser-tab-rename", (_event, tabId, title) => browserHost.renameTab(tabId, title));
   handle("launcher:manual-prompt-copy", (_event, tabId) => browserHost.copyManualPrompt(tabId));
   handle("launcher:manual-prompt-sent", (_event, tabId) => browserHost.confirmManualSent(tabId));
+  handle("launcher:manual-alert-mute", (_event, tabId) => browserHost.muteManualAlert(tabId ?? null));
   handle("launcher:manual-unfinalized-dismiss", (_event, tabId) => browserHost.dismissUnfinalizedWarning(tabId));
   handle("launcher:browser-login", async () => {
     const browser = await browserHost.openLogin();
@@ -1111,8 +1195,23 @@ function registerIpc({ logger, stateStore }) {
       || key === "showBrowserDuringTurns"
       || key === "manualSubmitTimerEnabled"
       || key === "manualCompactionSubmitTimerEnabled"
-      || key === "autoCopyManualPrompt";
-    if (booleanKey) return stateStore.update({ [key]: value === true });
+      || key === "autoCopyManualPrompt"
+      || key === "tabPulseOnlyWhenAwaitingUser"
+      || key === "taskbarAlertBadge"
+      || key === "focusWindowOnManualTurn";
+    if (booleanKey) {
+      const next = stateStore.update({ [key]: value === true });
+      if (key === "taskbarAlertBadge") {
+        updateTaskbarAlertBadge(browserHost?.alertStateSnapshot?.());
+      }
+      return next;
+    }
+    if (key === "tabIndicatorStyle") {
+      if (value !== "minimal" && value !== "vivid") {
+        throw new Error("Invalid tab indicator style");
+      }
+      return stateStore.update({ tabIndicatorStyle: value });
+    }
     if (key === "manualSubmitTimeoutSec" || key === "manualCompactionSubmitTimeoutSec") {
       if (typeof value !== "number" || !Number.isFinite(value)) {
         throw new Error("Invalid preference value");
@@ -1120,6 +1219,7 @@ function registerIpc({ logger, stateStore }) {
       return stateStore.update({ [key]: clampManualTimeoutSec(value) });
     }
     if (key === "unfinalizedDetectWebRequest"
+      || key === "unfinalizedDetectSentStream"
       || key === "unfinalizedDetectMcpSilence"
       || key === "unfinalizedOsNotification"
       || key === "unfinalizedPlaySound") {
@@ -1134,6 +1234,19 @@ function registerIpc({ logger, stateStore }) {
         numeric,
         UNFINALIZED_WEB_REQUEST_GRACE_MIN_SEC,
         UNFINALIZED_WEB_REQUEST_GRACE_MAX_SEC,
+        current,
+      );
+      const state = stateStore.update({ [key]: clamped });
+      browserHost?.refreshUnfinalizedDetection?.();
+      return state;
+    }
+    if (key === "unfinalizedSentStreamGraceSec") {
+      const current = stateStore.read().unfinalizedSentStreamGraceSec;
+      const numeric = typeof value === "number" ? value : Number(value);
+      const clamped = clampInteger(
+        numeric,
+        UNFINALIZED_SENT_STREAM_GRACE_MIN_SEC,
+        UNFINALIZED_SENT_STREAM_GRACE_MAX_SEC,
         current,
       );
       const state = stateStore.update({ [key]: clamped });
@@ -1414,6 +1527,7 @@ async function start() {
     getManualCompactionSubmitTimerEnabled: () => stateStore.read().manualCompactionSubmitTimerEnabled,
     getManualCompactionSubmitTimeoutSec: () => stateStore.read().manualCompactionSubmitTimeoutSec,
     getAutoCopyManualPrompt: () => stateStore.read().autoCopyManualPrompt,
+    getFocusWindowOnManualTurn: () => stateStore.read().focusWindowOnManualTurn,
     getMaxBrowserTabs: () => stateStore.read().maxBrowserTabs,
     getCustomTabTitles: () => stateStore.read().customTabTitles,
     setCustomTabTitles: (customTabTitles) => {
@@ -1427,6 +1541,7 @@ async function start() {
         const flash = stateStore.read().manualAlertFlashFrame === true;
         mainWindow.flashFrame(flash && alertState.active);
       }
+      updateTaskbarAlertBadge(alertState);
     },
     notifyManualAlert: (info) => {
       const settings = stateStore.read();
@@ -1461,6 +1576,8 @@ async function start() {
       return {
         webRequestEnabled: state.unfinalizedDetectWebRequest,
         webRequestGraceSec: state.unfinalizedWebRequestGraceSec,
+        sentStreamEnabled: state.unfinalizedDetectSentStream,
+        sentStreamGraceSec: state.unfinalizedSentStreamGraceSec,
         mcpSilenceEnabled: state.unfinalizedDetectMcpSilence,
         mcpSilenceSec: state.unfinalizedMcpSilenceSec,
         osNotificationEnabled: state.unfinalizedOsNotification,

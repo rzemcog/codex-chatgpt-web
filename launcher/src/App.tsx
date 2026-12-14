@@ -729,6 +729,8 @@ function LauncherShell({
                 operation={operation}
                 platform={snapshot.platform}
                 setError={setError}
+                tabIndicatorStyle={snapshot.state.tabIndicatorStyle}
+                tabPulseOnlyWhenAwaitingUser={snapshot.state.tabPulseOnlyWhenAwaitingUser}
               />
             ) : null}
             {surface === "setup" ? (
@@ -895,6 +897,8 @@ function BrowserSurface({
   operation,
   platform,
   setError,
+  tabIndicatorStyle = "vivid",
+  tabPulseOnlyWhenAwaitingUser = true,
 }: {
   autoCopyManualPrompt?: boolean;
   browser: BrowserState | null;
@@ -904,6 +908,8 @@ function BrowserSurface({
   operation: OperationState | null;
   platform: string;
   setError: (error: string | null) => void;
+  tabIndicatorStyle?: "minimal" | "vivid";
+  tabPulseOnlyWhenAwaitingUser?: boolean;
 }) {
   const [passkeyStarting, setPasskeyStarting] = useState(false);
   const [passkeyContinuationRequested, setPasskeyContinuationRequested] = useState(false);
@@ -1041,18 +1047,30 @@ function BrowserSurface({
       setError(messageOf(cause));
     }
   };
+  const muteManualAlert = async (tabId?: string) => {
+    try {
+      await api!.muteManualAlert(tabId);
+    } catch (cause) {
+      setError(messageOf(cause));
+    }
+  };
+  const hasAnyTabAlert = (browser?.tabs ?? []).some(
+    (tab) => tab.alertNeedsAttention === true || tab.alertConnectWarning === true || tab.unfinalizedSuspected === true,
+  );
 
   return (
     <section className="browser-surface">
-      <div className="browser-tab-strip" title={copy.browserTabLimit}>
+      <div className={`browser-tab-strip is-${tabIndicatorStyle}`} title={copy.browserTabLimit}>
         {(browser?.tabs ?? []).map((tab) => {
           const displayTitle = tab.customTitle ?? browserTabTitleFromTitle(tab.title, copy);
           const turnLabel = tab.turnNumber ? copy.tabTurn.replace("{n}", String(tab.turnNumber)) : null;
           const tabTooltip = [displayTitle, turnLabel, tab.traceId].filter(Boolean).join(" · ");
           const editing = editingTabId === tab.id;
+          const phase = browserTabPhase(tab);
+          const pulse = browserTabPulse(phase, tabPulseOnlyWhenAwaitingUser);
           return (
             <div
-              className={`browser-tab${tab.active ? " is-active" : ""}${tab.alertNeedsAttention ? " has-alert-attention" : ""}${tab.alertConnectWarning ? " has-alert-warning" : ""}${tab.unfinalizedSuspected ? " is-unfinalized" : ""}`}
+              className={`browser-tab is-phase-${phase}${tab.active ? " is-active" : ""}${tab.alertNeedsAttention ? " has-alert-attention" : ""}${tab.alertConnectWarning ? " has-alert-warning" : ""}${tab.unfinalizedSuspected ? " is-unfinalized" : ""}`}
               key={tab.id}
               onClick={() => void selectTab(tab.id)}
               role="tab"
@@ -1104,7 +1122,7 @@ function BrowserSurface({
                   {copy.manualUnfinalizedBadge}
                 </span>
               ) : null}
-              {tab.loading ? <i className="tab-spinner" /> : <StateDot state={browserTabTone(tab.status)} />}
+              {tab.loading ? <i className="tab-spinner" /> : <StateDot pulse={pulse} state={phase} />}
               {tab.closable ? (
                 <button
                   aria-label={copy.hideTab}
@@ -1167,6 +1185,15 @@ function BrowserSurface({
             {passkeyLabel}
           </button>
         ) : null}
+        {hasAnyTabAlert ? (
+          <button
+            className="toolbar-text-button is-alert-mute"
+            onClick={() => void muteManualAlert()}
+            type="button"
+          >
+            {copy.muteAlert}
+          </button>
+        ) : null}
         <button className="toolbar-text-button" disabled={passkeyActive} onClick={() => void toggle()} type="button">
           {visible ? copy.hideBrowser : copy.openChatgpt}
         </button>
@@ -1187,6 +1214,7 @@ function BrowserSurface({
           onCancel={() => void closeTab(selectedManualTab.id)}
           onCopy={() => void copyManualPrompt(selectedManualTab.id)}
           onDismissUnfinalized={() => void dismissUnfinalizedWarning(selectedManualTab.id)}
+          onMuteAlert={() => void muteManualAlert(selectedManualTab.id)}
           onSent={() => void confirmManualSent(selectedManualTab.id)}
           tab={selectedManualTab}
         />
@@ -1233,6 +1261,7 @@ function ManualTurnGuide({
   onCancel,
   onCopy,
   onDismissUnfinalized,
+  onMuteAlert,
   onSent,
   tab,
 }: {
@@ -1241,6 +1270,7 @@ function ManualTurnGuide({
   onCancel: () => void;
   onCopy: () => void;
   onDismissUnfinalized: () => void;
+  onMuteAlert: () => void;
   onSent: () => void;
   tab: BrowserState["tabs"][number];
 }) {
@@ -1251,6 +1281,9 @@ function ManualTurnGuide({
     const timer = window.setInterval(() => setNow(Date.now()), 250);
     return () => window.clearInterval(timer);
   }, [tab.manualDeadlineAt, tab.manualState]);
+  const hasAlert = tab.alertNeedsAttention === true
+    || tab.alertConnectWarning === true
+    || tab.unfinalizedSuspected === true;
   const unfinalized = tab.manualState === "running" && tab.unfinalizedSuspected === true;
   if (unfinalized) {
     return (
@@ -1262,6 +1295,7 @@ function ManualTurnGuide({
         <span className="manual-turn-status">{copy.manualUnfinalizedBadge}</span>
         <div className="manual-turn-actions">
           <SecondaryButton onClick={onCancel}>{copy.manualPromptCancel}</SecondaryButton>
+          {hasAlert ? <SecondaryButton onClick={onMuteAlert}>{copy.muteAlert}</SecondaryButton> : null}
           <PrimaryButton onClick={onDismissUnfinalized}>{copy.dismiss}</PrimaryButton>
         </div>
       </div>
@@ -1296,6 +1330,7 @@ function ManualTurnGuide({
       ) : null}
       <div className="manual-turn-actions">
         <SecondaryButton onClick={onCancel}>{copy.manualPromptCancel}</SecondaryButton>
+        {hasAlert ? <SecondaryButton onClick={onMuteAlert}>{copy.muteAlert}</SecondaryButton> : null}
         <SecondaryButton disabled={!tab.canCopyPrompt} onClick={onCopy}>{copy.manualPromptCopy}</SecondaryButton>
         <PrimaryButton disabled={!tab.canConfirmSent} onClick={onSent}>{copy.manualPromptSent}</PrimaryButton>
       </div>
@@ -2122,6 +2157,38 @@ function SettingsSurface({
               .catch((cause) => setError(messageOf(cause)))}
           />
         </SettingRow>
+        <SettingRow body={copy.focusWindowOnManualTurnBody} label={copy.focusWindowOnManualTurn}>
+          <Switch
+            checked={snapshot.state.focusWindowOnManualTurn}
+            disabled={busy}
+            onChange={(checked) => void api!.setPreference("focusWindowOnManualTurn", checked)
+              .then(updateState)
+              .catch((cause) => setError(messageOf(cause)))}
+          />
+        </SettingRow>
+        <SettingRow body={copy.tabIndicatorStyleBody} label={copy.tabIndicatorStyle}>
+          <select
+            aria-label={copy.tabIndicatorStyle}
+            className="language-menu-trigger"
+            disabled={busy}
+            onChange={(event) => void api!.setPreference("tabIndicatorStyle", event.target.value as "minimal" | "vivid")
+              .then(updateState)
+              .catch((cause) => setError(messageOf(cause)))}
+            value={snapshot.state.tabIndicatorStyle}
+          >
+            <option value="vivid">{copy.tabIndicatorStyleVivid}</option>
+            <option value="minimal">{copy.tabIndicatorStyleMinimal}</option>
+          </select>
+        </SettingRow>
+        <SettingRow body={copy.tabPulseOnlyWhenAwaitingUserBody} label={copy.tabPulseOnlyWhenAwaitingUser}>
+          <Switch
+            checked={snapshot.state.tabPulseOnlyWhenAwaitingUser}
+            disabled={busy}
+            onChange={(checked) => void api!.setPreference("tabPulseOnlyWhenAwaitingUser", checked)
+              .then(updateState)
+              .catch((cause) => setError(messageOf(cause)))}
+          />
+        </SettingRow>
         <SettingRow body={copy.maxBrowserTabsBody} label={copy.maxBrowserTabs}>
           <select
             aria-label={copy.maxBrowserTabs}
@@ -2461,6 +2528,23 @@ function SettingsSurface({
             }}
           />
         </SettingRow>
+        <SettingRow body={copy.manualAlertCompactionConnectTimeoutBody} label={copy.manualAlertCompactionConnectTimeout}>
+          <input
+            className="alert-number-input"
+            disabled={busy || !snapshot.state.manualAlertsEnabled}
+            max={600}
+            min={5}
+            type="number"
+            value={snapshot.state.manualAlertCompactionConnectTimeoutSec}
+            onChange={(event) => {
+              const parsed = Number(event.target.value);
+              if (!Number.isFinite(parsed)) return;
+              void api!.setManualAlertSettings({ manualAlertCompactionConnectTimeoutSec: parsed })
+                .then(updateState)
+                .catch(cause => setError(messageOf(cause)));
+            }}
+          />
+        </SettingRow>
         <SettingRow body={copy.manualAlertOsNotificationBody} label={copy.manualAlertOsNotification}>
           <Switch
             checked={snapshot.state.manualAlertOsNotification}
@@ -2494,6 +2578,15 @@ function SettingsSurface({
               .catch(cause => setError(messageOf(cause)))}
           />
         </SettingRow>
+        <SettingRow body={copy.taskbarAlertBadgeBody} label={copy.taskbarAlertBadge}>
+          <Switch
+            checked={snapshot.state.taskbarAlertBadge}
+            disabled={busy}
+            onChange={(checked) => void api!.setPreference("taskbarAlertBadge", checked)
+              .then(updateState)
+              .catch((cause) => setError(messageOf(cause)))}
+          />
+        </SettingRow>
       </div>
 
       <SectionHeading label={copy.unfinalizedDetection} spaced />
@@ -2516,6 +2609,26 @@ function SettingsSurface({
               .then(updateState)
               .catch((cause) => setError(messageOf(cause)))}
             value={snapshot.state.unfinalizedWebRequestGraceSec}
+          />
+        </SettingRow>
+        <SettingRow body={copy.unfinalizedDetectSentStreamBody} label={copy.unfinalizedDetectSentStream}>
+          <Switch
+            checked={snapshot.state.unfinalizedDetectSentStream}
+            onChange={(checked) => void api!.setPreference("unfinalizedDetectSentStream", checked)
+              .then(updateState)
+              .catch((cause) => setError(messageOf(cause)))}
+          />
+        </SettingRow>
+        <SettingRow body={copy.unfinalizedSentStreamGraceSecBody} label={copy.unfinalizedSentStreamGraceSec}>
+          <NumberPreferenceInput
+            disabled={!snapshot.state.unfinalizedDetectSentStream}
+            label={copy.unfinalizedSentStreamGraceSec}
+            max={120}
+            min={1}
+            onCommit={(value) => void api!.setPreference("unfinalizedSentStreamGraceSec", value)
+              .then(updateState)
+              .catch((cause) => setError(messageOf(cause)))}
+            value={snapshot.state.unfinalizedSentStreamGraceSec}
           />
         </SettingRow>
         <SettingRow body={copy.unfinalizedDetectMcpSilenceBody} label={copy.unfinalizedDetectMcpSilence}>
@@ -2541,7 +2654,7 @@ function SettingsSurface({
         <SettingRow body={copy.unfinalizedOsNotificationBody} label={copy.unfinalizedOsNotification}>
           <Switch
             checked={snapshot.state.unfinalizedOsNotification}
-            disabled={!snapshot.state.unfinalizedDetectWebRequest && !snapshot.state.unfinalizedDetectMcpSilence}
+            disabled={!snapshot.state.unfinalizedDetectWebRequest && !snapshot.state.unfinalizedDetectSentStream && !snapshot.state.unfinalizedDetectMcpSilence}
             onChange={(checked) => void api!.setPreference("unfinalizedOsNotification", checked)
               .then(updateState)
               .catch((cause) => setError(messageOf(cause)))}
@@ -2550,7 +2663,7 @@ function SettingsSurface({
         <SettingRow body={copy.unfinalizedPlaySoundBody} label={copy.unfinalizedPlaySound}>
           <Switch
             checked={snapshot.state.unfinalizedPlaySound}
-            disabled={!snapshot.state.unfinalizedDetectWebRequest && !snapshot.state.unfinalizedDetectMcpSilence}
+            disabled={!snapshot.state.unfinalizedDetectWebRequest && !snapshot.state.unfinalizedDetectSentStream && !snapshot.state.unfinalizedDetectMcpSilence}
             onChange={(checked) => void api!.setPreference("unfinalizedPlaySound", checked)
               .then(updateState)
               .catch((cause) => setError(messageOf(cause)))}
@@ -3829,8 +3942,20 @@ function NumberPreferenceInput({
   );
 }
 
-function StateDot({ state }: { state: "idle" | "ready" | "busy" | "error" }) {
-  return <i aria-hidden="true" className={`state-dot is-${state}`} />;
+type TabDotTone =
+  | "idle"
+  | "ready"
+  | "busy"
+  | "error"
+  | "awaiting-user"
+  | "sent"
+  | "running"
+  | "connect-warning"
+  | "unfinalized";
+
+function StateDot({ pulse, state }: { pulse?: boolean; state: TabDotTone }) {
+  const pulseClass = pulse === true ? " is-pulse" : pulse === false ? " no-pulse" : "";
+  return <i aria-hidden="true" className={`state-dot is-${state}${pulseClass}`} />;
 }
 
 function ActionDot({ pulse = false, tone }: { pulse?: boolean; tone: "required" | "optional" | "success" | "error" }) {
@@ -3993,6 +4118,34 @@ function browserTabTone(status: BrowserState["tabs"][number]["status"]): "idle" 
   if (status === "loading" || status === "running" || status === "testing") return "busy";
   if (status === "ready") return "ready";
   return "idle";
+}
+
+function browserTabPhase(tab: BrowserState["tabs"][number]): TabDotTone {
+  if (tab.interactionMode === "manual") {
+    if (tab.alertConnectWarning) return "connect-warning";
+    if (tab.unfinalizedSuspected) return "unfinalized";
+    if (tab.manualState === "awaiting-user") return "awaiting-user";
+    if (tab.manualState === "sent") return "sent";
+    if (tab.manualState === "running") return "running";
+    if (
+      tab.manualState === "failed"
+      || tab.manualState === "timed-out"
+      || tab.manualState === "cancelled"
+      || tab.status === "error"
+      || tab.status === "aborted"
+    ) {
+      return "error";
+    }
+    if (tab.manualState === "completed" || tab.status === "ready") return "ready";
+    return "idle";
+  }
+  return browserTabTone(tab.status);
+}
+
+function browserTabPulse(phase: TabDotTone, pulseOnlyWhenAwaitingUser: boolean): boolean {
+  if (phase === "awaiting-user" || phase === "connect-warning" || phase === "unfinalized") return true;
+  if (pulseOnlyWhenAwaitingUser) return false;
+  return phase === "busy" || phase === "running" || phase === "sent";
 }
 
 function formatBrowserAddress(url: string | undefined, copy: Copy): string {
