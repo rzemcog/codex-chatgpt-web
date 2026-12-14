@@ -438,6 +438,11 @@ export interface LauncherManualTurnStart extends LauncherManualTurnOwner {
   compaction?: true;
   turnKind?: LauncherManualTurnKind;
   turnNumber?: number;
+  threadKey?: string;
+  autoTitleMeta?: {
+    project?: string;
+    prompt?: string;
+  };
 }
 
 export interface LauncherManualTurnLease {

@@ -109,6 +109,7 @@ export interface LauncherState {
   mcpGuideStep: number;
   sessionRefreshReminderAt: string | null;
   customTabTitles: Record<string, string>;
+  tabTitleTemplate: string;
   manualAlertsEnabled: boolean;
   manualAlertOnInitial: boolean;
   manualAlertOnCompaction: boolean;
@@ -311,6 +312,10 @@ export interface LauncherApi {
       | "unfinalizedWebRequestGraceSec"
       | "unfinalizedMcpSilenceSec",
     value: number,
+  ): Promise<LauncherState>;
+  setPreference(
+    key: "tabTitleTemplate",
+    value: string,
   ): Promise<LauncherState>;
   setManualAlertSettings(patch: Partial<Pick<
     LauncherState,

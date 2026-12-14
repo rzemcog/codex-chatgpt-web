@@ -5073,3 +5073,165 @@ test("unfinalized detection flags running manual tab on MCP silence and clears o
   assert.equal(tab.unfinalizedSuspected, false);
   assert.equal(tab.unfinalizedMcpSilenceTimer, null);
 });
+
+test("threadKey turn counter increments across compaction/post-compaction tabs and skips same-trace retry", () => {
+  let nextTabNum = 0;
+  const fixture = Object.assign(Object.create(BrowserHost.prototype), {
+    manualOperation: null,
+    selectedTabId: "home",
+    turnTabs: new Map(),
+    userCancelledTurnOwners: new Map(),
+    manualCompletionSignals: new Map(),
+    manualTerminalSignals: new Map(),
+    logger: { info() {} },
+    syncViewVisibility() {},
+    show() {},
+    showWindow() {},
+    publishState() {},
+    syncAlertState() {},
+    writeDescriptor() {},
+    writeManualPrompt() {},
+    armManualTurnDeadline() {},
+    snapshot() { return { tabs: [...this.turnTabs.values()].map((t) => this.tabSnapshot(t)) }; },
+    createManualTurnTab(traceId, helperPid, conversationKey, prompt, manualSubmitTimeoutMs, turnKind = "initial", turnNumber = undefined, options = {}) {
+      nextTabNum += 1;
+      const tab = {
+        id: `tab-${nextTabNum}`,
+        traceId,
+        conversationKey,
+        threadKey: options?.threadKey || conversationKey || null,
+        autoTitleMeta: options?.autoTitleMeta || null,
+        helperPid,
+        status: "running",
+        interactionMode: "manual",
+        ordinal: nextTabNum,
+        label: `ChatGPT ${nextTabNum}`,
+        turnNumber: turnNumber ?? 1,
+        manualState: "awaiting-user",
+        manualTurnKind: turnKind,
+        manualSubmitTimeoutMs,
+        manualDeadlineAt: null,
+        prompt,
+        promptDigest: require("node:crypto").createHash("sha256").update(prompt).digest("hex"),
+        manualConversationReused: false,
+      };
+      this.turnTabs.set(tab.id, tab);
+      return tab;
+    },
+  });
+
+  const threadKey = "t".repeat(64);
+  const convEpoch1 = "1".repeat(64);
+  const convEpoch2 = "2".repeat(64);
+
+  // Turn 1: initial
+  const l1 = fixture.beginManualTurn("tr-1", process.pid, "prompt 1", convEpoch1, undefined, false, "initial", undefined, { threadKey });
+  assert.equal(fixture.turnTabs.get(l1.tabId).turnNumber, 1);
+
+  // Same-trace retry does not increment.
+  fixture.beginManualTurn("tr-1", process.pid, "prompt 1", convEpoch1, undefined, false, "initial", undefined, { threadKey });
+  assert.equal(fixture.turnTabs.get(l1.tabId).turnNumber, 1);
+
+  // Turn 2: compaction (new tab, no conversationKey, same threadKey)
+  const l2 = fixture.beginManualTurn("tr-2", process.pid, "compact", undefined, undefined, true, "compaction", undefined, { threadKey });
+  assert.notEqual(l2.tabId, l1.tabId);
+  assert.equal(fixture.turnTabs.get(l2.tabId).turnNumber, 2);
+
+  // Turn 3: post-compaction (new tab, new conversationKey, same threadKey)
+  const l3 = fixture.beginManualTurn("tr-3", process.pid, "post compact", convEpoch2, undefined, false, "post-compaction", undefined, { threadKey });
+  assert.notEqual(l3.tabId, l2.tabId);
+  assert.equal(fixture.turnTabs.get(l3.tabId).turnNumber, 3);
+});
+
+test("custom tab title persists across compaction via threadKey and overrides autoTitleTemplate", () => {
+  let savedTitles = {};
+  let tabTemplate = "{project}: {prompt}";
+  let nextTabNum = 0;
+  const fixture = Object.assign(Object.create(BrowserHost.prototype), {
+    manualOperation: null,
+    selectedTabId: "home",
+    turnTabs: new Map(),
+    userCancelledTurnOwners: new Map(),
+    manualCompletionSignals: new Map(),
+    manualTerminalSignals: new Map(),
+    getCustomTabTitles: () => savedTitles,
+    setCustomTabTitles: (next) => { savedTitles = next; },
+    getTabTitleTemplate: () => tabTemplate,
+    logger: { info() {} },
+    syncViewVisibility() {},
+    show() {},
+    showWindow() {},
+    publishState() {},
+    syncAlertState() {},
+    writeDescriptor() {},
+    writeManualPrompt() {},
+    armManualTurnDeadline() {},
+    snapshot() { return { tabs: [...this.turnTabs.values()].map((t) => this.tabSnapshot(t)) }; },
+    createManualTurnTab(traceId, helperPid, conversationKey, prompt, manualSubmitTimeoutMs, turnKind = "initial", turnNumber = undefined, options = {}) {
+      nextTabNum += 1;
+      const threadKey = options?.threadKey || conversationKey || null;
+      const autoTitleMeta = options?.autoTitleMeta || null;
+      const customTitle = BrowserHost.prototype.savedCustomTabTitle.call(this, threadKey, conversationKey);
+      const tab = {
+        id: `tab-${nextTabNum}`,
+        traceId,
+        conversationKey,
+        threadKey,
+        autoTitleMeta,
+        helperPid,
+        status: "running",
+        interactionMode: "manual",
+        ordinal: nextTabNum,
+        ...(customTitle ? { customTitle } : {}),
+        label: `ChatGPT ${nextTabNum}`,
+        turnNumber: turnNumber ?? 1,
+        manualState: "awaiting-user",
+        manualTurnKind: turnKind,
+        manualSubmitTimeoutMs,
+        manualDeadlineAt: null,
+        prompt,
+        promptDigest: require("node:crypto").createHash("sha256").update(prompt).digest("hex"),
+        manualConversationReused: false,
+      };
+      tab.label = BrowserHost.prototype.resolveTabLabel.call(this, tab);
+      this.turnTabs.set(tab.id, tab);
+      return tab;
+    },
+  });
+
+  const { formatAutoTabTitle } = require("../electron/browser-host.cjs");
+  assert.equal(formatAutoTabTitle("{project}: {prompt}", { project: "web-gpt", prompt: "Fix bug", turn: 1, ordinal: 1 }), "web-gpt: Fix bug");
+  assert.equal(formatAutoTabTitle("{project}: {prompt}", { project: "", prompt: "Fix bug", turn: 1, ordinal: 1 }), "Fix bug");
+  assert.equal(formatAutoTabTitle("{project}: {prompt}", { project: "web-gpt", prompt: "", turn: 1, ordinal: 1 }), "web-gpt");
+  assert.equal(formatAutoTabTitle("{project}: {prompt}", { project: "", prompt: "", turn: 1, ordinal: 2 }), "ChatGPT 2");
+  assert.equal(formatAutoTabTitle("[{project}] {prompt} (#{turn})", { project: "app", prompt: "Test", turn: 3, ordinal: 1 }), "[app] Test (#3)");
+
+  const threadKey = "a".repeat(64);
+  const convEpoch1 = "b".repeat(64);
+  const convEpoch2 = "c".repeat(64);
+
+  // Initial tab gets auto-title from template.
+  const l1 = fixture.beginManualTurn("tr-a", process.pid, "p1", convEpoch1, undefined, false, "initial", undefined, {
+    threadKey,
+    autoTitleMeta: { project: "codex-web", prompt: "Implement feature" },
+  });
+  assert.equal(fixture.turnTabs.get(l1.tabId).label, "codex-web: Implement feature");
+
+  // Manual rename persists under threadKey and overrides auto-title.
+  fixture.renameTab(l1.tabId, "My Custom Thread");
+  assert.equal(fixture.turnTabs.get(l1.tabId).label, "My Custom Thread");
+  assert.equal(savedTitles[threadKey], "My Custom Thread");
+
+  // Post-compaction new tab with different conversationKey but same threadKey keeps custom title.
+  const l2 = fixture.beginManualTurn("tr-b", process.pid, "p2", convEpoch2, undefined, false, "post-compaction", undefined, {
+    threadKey,
+    autoTitleMeta: { project: "codex-web", prompt: "Implement feature" },
+  });
+  assert.equal(fixture.turnTabs.get(l2.tabId).customTitle, "My Custom Thread");
+  assert.equal(fixture.turnTabs.get(l2.tabId).label, "My Custom Thread");
+
+  // Clearing custom title falls back to auto-title template.
+  fixture.renameTab(l2.tabId, "   ");
+  assert.equal(fixture.turnTabs.get(l2.tabId).customTitle, undefined);
+  assert.equal(fixture.turnTabs.get(l2.tabId).label, "codex-web: Implement feature");
+});

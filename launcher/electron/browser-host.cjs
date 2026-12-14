@@ -37,6 +37,8 @@ const MAX_BROWSER_TABS_LIMIT = 12;
 const MIN_BROWSER_TABS_LIMIT = 1;
 const MAX_CUSTOM_TAB_TITLE_LENGTH = 100;
 const MAX_CUSTOM_TAB_TITLES = 200;
+const MAX_THREAD_TURN_COUNTS = 500;
+const DEFAULT_TAB_TITLE_TEMPLATE = "{project}: {prompt}";
 const MAX_CANCELLED_TURN_TRACES = 256;
 const MANUAL_SUBMIT_TIMEOUT_MS = 60_000;
 const MANUAL_COMPACTION_SUBMIT_TIMEOUT_MS = 120_000;
@@ -51,6 +53,28 @@ const TURN_HEARTBEAT_SWEEP_MS = 5_000;
 const TURN_HEARTBEAT_TIMEOUT_MS = 60_000;
 const TURN_TAB_BOOTSTRAP_TIMEOUT_MS = 120_000;
 const RETAINED_TURN_TAB_TTL_MS = 30 * 60 * 1000;
+
+function formatAutoTabTitle(template, { project = "", prompt = "", turn = 1, ordinal = 1 } = {}) {
+  const fallback = `ChatGPT ${ordinal}`;
+  if (typeof template !== "string" || !template.trim()) return fallback;
+  const projectText = typeof project === "string" ? project.trim() : "";
+  const promptText = typeof prompt === "string" ? prompt.trim() : "";
+  const turnText = turn !== undefined && turn !== null ? String(turn) : "1";
+  const ordinalText = ordinal !== undefined && ordinal !== null ? String(ordinal) : "1";
+  let formatted = template
+    .replaceAll("{project}", projectText)
+    .replaceAll("{prompt}", promptText)
+    .replaceAll("{turn}", turnText)
+    .replaceAll("{ordinal}", ordinalText)
+    .replace(/\[\s*\]|\(\s*\)/g, "")
+    .replace(/\s+/g, " ")
+    .replace(/\s*[-—·|/]\s*(?=[-—·|/])/g, " ")
+    .replace(/^[\s:|\-—·/]+|[\s:|\-—·/]+$/g, "")
+    .trim();
+  if (!formatted) return fallback;
+  formatted = formatted.slice(0, MAX_CUSTOM_TAB_TITLE_LENGTH).trim();
+  return formatted || fallback;
+}
 
 function recordTurnActivity(tab, now = Date.now()) {
   const state = tab.approvalPending ? "approval"
@@ -370,6 +394,7 @@ class BrowserHost {
     getAutoCopyManualPrompt = () => true,
     getMaxBrowserTabs = () => DEFAULT_MAX_BROWSER_TABS,
     getCustomTabTitles = () => ({}),
+    getTabTitleTemplate = () => DEFAULT_TAB_TITLE_TEMPLATE,
     setCustomTabTitles = () => {},
     getManualAlertSettings = () => ({
       manualAlertsEnabled: false,
@@ -429,6 +454,7 @@ class BrowserHost {
     this.getAutoCopyManualPrompt = getAutoCopyManualPrompt;
     this.getMaxBrowserTabs = getMaxBrowserTabs;
     this.getCustomTabTitles = getCustomTabTitles;
+    this.getTabTitleTemplate = getTabTitleTemplate;
     this.setCustomTabTitles = setCustomTabTitles;
     this.getManualAlertSettings = getManualAlertSettings;
     this.publishAlertState = publishAlertState;
@@ -442,6 +468,7 @@ class BrowserHost {
     this.visible = false;
     this.surfaceActive = true;
     this.turnTabs = new Map();
+    this.threadTurnCounts = new Map();
     this.manualTurnQueue = [];
     this.closedTurnOwners = new Map();
     this.userCancelledTurnOwners = new Map();
@@ -612,14 +639,47 @@ class BrowserHost {
     return [...this.turnTabs.values()].find((tab) => tab.status === "running")?.traceId || null;
   }
 
-  savedCustomTabTitle(conversationKey) {
-    if (typeof conversationKey !== "string" || !conversationKey) return undefined;
+  nextThreadTurnNumber(key, minNext = 1) {
+    if (typeof key !== "string" || !key) return minNext;
+    if (!(this.threadTurnCounts instanceof Map)) this.threadTurnCounts = new Map();
+    const next = Math.max((this.threadTurnCounts.get(key) ?? 0) + 1, minNext);
+    this.threadTurnCounts.delete(key);
+    this.threadTurnCounts.set(key, next);
+    while (this.threadTurnCounts.size > MAX_THREAD_TURN_COUNTS) {
+      const oldest = this.threadTurnCounts.keys().next();
+      if (oldest.done) break;
+      this.threadTurnCounts.delete(oldest.value);
+    }
+    return next;
+  }
+
+  savedCustomTabTitle(threadKeyOrConversationKey, conversationKey = undefined) {
     const titles = this.getCustomTabTitles?.();
     if (!titles || typeof titles !== "object" || Array.isArray(titles)) return undefined;
-    const raw = Object.hasOwn(titles, conversationKey) ? titles[conversationKey] : undefined;
-    if (typeof raw !== "string") return undefined;
-    const normalized = raw.trim().slice(0, MAX_CUSTOM_TAB_TITLE_LENGTH).trim();
-    return normalized || undefined;
+    for (const key of [threadKeyOrConversationKey, conversationKey]) {
+      if (typeof key !== "string" || !key) continue;
+      const raw = Object.hasOwn(titles, key) ? titles[key] : undefined;
+      if (typeof raw !== "string") continue;
+      const normalized = raw.trim().slice(0, MAX_CUSTOM_TAB_TITLE_LENGTH).trim();
+      if (normalized) return normalized;
+    }
+    return undefined;
+  }
+
+  resolveTabLabel(tab) {
+    if (tab.customTitle) return tab.customTitle;
+    const template = typeof this.getTabTitleTemplate === "function"
+      ? this.getTabTitleTemplate()
+      : DEFAULT_TAB_TITLE_TEMPLATE;
+    if (tab.autoTitleMeta && typeof template === "string" && template.trim()) {
+      return formatAutoTabTitle(template, {
+        project: tab.autoTitleMeta.project,
+        prompt: tab.autoTitleMeta.prompt,
+        turn: tab.turnNumber ?? 1,
+        ordinal: tab.ordinal,
+      });
+    }
+    return `ChatGPT ${tab.ordinal}`;
   }
 
   tabSnapshot(tab) {
@@ -756,7 +816,16 @@ class BrowserHost {
     }
   }
 
-  createManualTurnTab(traceId, helperPid, conversationKey, prompt, manualSubmitTimeoutMs, turnKind = "initial", turnNumber = undefined) {
+  createManualTurnTab(
+    traceId,
+    helperPid,
+    conversationKey,
+    prompt,
+    manualSubmitTimeoutMs,
+    turnKind = "initial",
+    turnNumber = undefined,
+    options = {},
+  ) {
     const maxTabs = typeof this.maxBrowserTabs === "function" ? this.maxBrowserTabs() : DEFAULT_MAX_BROWSER_TABS;
     while (this.turnTabs.size >= maxTabs
       && BrowserHost.prototype.evictOldestReclaimableTurnTab.call(this)) {
@@ -781,12 +850,21 @@ class BrowserHost {
         backgroundThrottling: false,
       },
     });
-    const customTitle = this.savedCustomTabTitle(conversationKey);
+    const threadKey = (typeof options?.threadKey === "string" && options.threadKey)
+      ? options.threadKey
+      : (conversationKey || null);
+    const autoTitleMeta = options?.autoTitleMeta && typeof options.autoTitleMeta === "object"
+      ? options.autoTitleMeta
+      : null;
+    const resolvedTurnNumber = turnNumber ?? 1;
+    const customTitle = BrowserHost.prototype.savedCustomTabTitle.call(this, threadKey, conversationKey);
     const tab = {
       id,
       surfaceId: null,
       traceId,
       conversationKey,
+      threadKey,
+      autoTitleMeta,
       connectorIdentity: null,
       connectorBound: false,
       helperPid,
@@ -794,8 +872,8 @@ class BrowserHost {
       status: "running",
       ordinal,
       ...(customTitle ? { customTitle } : {}),
-      label: customTitle || `ChatGPT ${ordinal}`,
-      turnNumber: turnNumber ?? 1,
+      label: `ChatGPT ${ordinal}`,
+      turnNumber: resolvedTurnNumber,
       pageTitle: "ChatGPT",
       url: this.getUseTemporaryChats() ? `${NEW_CHAT_URL}?temporary-chat=true` : NEW_CHAT_URL,
       loading: true,
@@ -822,6 +900,7 @@ class BrowserHost {
       rendererReady: false,
       lastHeartbeatAt: Date.now(),
     };
+    tab.label = BrowserHost.prototype.resolveTabLabel.call(this, tab);
     this.turnTabs.set(id, tab);
     this.window.contentView.addChildView(view, 0);
     this.presentTurnView(tab, true);
@@ -2130,16 +2209,17 @@ class BrowserHost {
       tab.label = normalized;
     } else {
       delete tab.customTitle;
-      tab.label = `ChatGPT ${tab.ordinal}`;
+      tab.label = BrowserHost.prototype.resolveTabLabel.call(this, tab);
     }
-    if (tab.conversationKey) {
+    const titleKey = tab.threadKey || tab.conversationKey;
+    if (titleKey) {
       const current = this.getCustomTabTitles?.();
       const next = current && typeof current === "object" && !Array.isArray(current)
         ? { ...current }
         : {};
       if (normalized) {
-        delete next[tab.conversationKey];
-        next[tab.conversationKey] = normalized;
+        delete next[titleKey];
+        next[titleKey] = normalized;
         const keys = Object.keys(next);
         if (keys.length > MAX_CUSTOM_TAB_TITLES) {
           for (const staleKey of keys.slice(0, keys.length - MAX_CUSTOM_TAB_TITLES)) {
@@ -2147,7 +2227,10 @@ class BrowserHost {
           }
         }
       } else {
-        delete next[tab.conversationKey];
+        delete next[titleKey];
+        if (tab.conversationKey && tab.conversationKey !== titleKey) {
+          delete next[tab.conversationKey];
+        }
       }
       this.setCustomTabTitles?.(next);
     }
@@ -2677,6 +2760,7 @@ class BrowserHost {
           entry.compaction,
           entry.turnKind,
           entry.turnNumber,
+          { threadKey: entry.threadKey, autoTitleMeta: entry.autoTitleMeta },
         );
         this.removeManualTurnQueueEntry(entry);
         resolve(lease);
@@ -2697,7 +2781,7 @@ class BrowserHost {
     compaction = false,
     options = {},
   ) {
-    const { signal, observerTimeoutMs = 35_000, turnKind, turnNumber } = options;
+    const { signal, observerTimeoutMs = 35_000, turnKind, turnNumber, threadKey, autoTitleMeta } = options;
     signal?.throwIfAborted();
     const queue = this.ensureManualTurnQueue();
     const existingEntry = queue.find(entry => entry.traceId === traceId);
@@ -2733,7 +2817,17 @@ class BrowserHost {
       }
       if (queue[0] === existingEntry) {
         try {
-          const lease = this.beginManualTurn(traceId, helperPid, prompt, conversationKey, resumePrompt, compaction, turnKind, turnNumber);
+          const lease = this.beginManualTurn(
+            traceId,
+            helperPid,
+            prompt,
+            conversationKey,
+            resumePrompt,
+            compaction,
+            turnKind,
+            turnNumber,
+            { threadKey, autoTitleMeta },
+          );
           this.removeManualTurnQueueEntry(existingEntry);
           return lease;
         } catch (error) {
@@ -2745,7 +2839,17 @@ class BrowserHost {
       }
     } else {
       try {
-        return this.beginManualTurn(traceId, helperPid, prompt, conversationKey, resumePrompt, compaction, turnKind, turnNumber);
+        return this.beginManualTurn(
+          traceId,
+          helperPid,
+          prompt,
+          conversationKey,
+          resumePrompt,
+          compaction,
+          turnKind,
+          turnNumber,
+          { threadKey, autoTitleMeta },
+        );
       } catch (error) {
         if (error?.code !== "browser_tabs_full") throw error;
       }
@@ -2761,6 +2865,8 @@ class BrowserHost {
         compaction,
         turnKind,
         turnNumber,
+        threadKey,
+        autoTitleMeta,
         resolve: null,
         reject: null,
         signal: null,
@@ -2800,7 +2906,17 @@ class BrowserHost {
     });
   }
 
-  beginManualTurn(traceId, helperPid, prompt, conversationKey, resumePrompt, compaction = false, turnKind = undefined, turnNumber = undefined) {
+  beginManualTurn(
+    traceId,
+    helperPid,
+    prompt,
+    conversationKey,
+    resumePrompt,
+    compaction = false,
+    turnKind = undefined,
+    turnNumber = undefined,
+    options = {},
+  ) {
     if (this.manualOperation) {
       throw new Error(`ChatGPT browser is busy with ${this.manualOperation}`);
     }
@@ -2896,6 +3012,21 @@ class BrowserHost {
     const effectiveTurnKind = retained.length === 1
       ? "retained"
       : (turnKind ?? (compaction ? "compaction" : "initial"));
+    const effectiveThreadKey = (typeof options?.threadKey === "string" && options.threadKey)
+      ? options.threadKey
+      : (conversationKey || null);
+    const autoTitleMeta = options?.autoTitleMeta && typeof options.autoTitleMeta === "object"
+      ? options.autoTitleMeta
+      : null;
+    const resolvedTurnNumber = turnNumber !== undefined
+      ? turnNumber
+      : (effectiveThreadKey
+          ? BrowserHost.prototype.nextThreadTurnNumber.call(
+              this,
+              effectiveThreadKey,
+              retained.length === 1 ? (retained[0].turnNumber ?? 1) + 1 : 1,
+            )
+          : (retained.length === 1 ? (retained[0].turnNumber ?? 1) + 1 : 1));
     let tab = retained[0];
     if (tab) {
       if (typeof resumePrompt !== "string" || !resumePrompt) {
@@ -2907,7 +3038,16 @@ class BrowserHost {
       this.clearTabAlertState(tab);
       tab.traceId = traceId;
       tab.helperPid = helperPid;
-      tab.turnNumber = turnNumber ?? ((tab.turnNumber ?? 1) + 1);
+      tab.turnNumber = resolvedTurnNumber;
+      if (effectiveThreadKey) tab.threadKey = effectiveThreadKey;
+      if (autoTitleMeta && !tab.autoTitleMeta) tab.autoTitleMeta = autoTitleMeta;
+      const savedCustom = BrowserHost.prototype.savedCustomTabTitle.call(this, tab.threadKey, tab.conversationKey);
+      if (savedCustom) {
+        tab.customTitle = savedCustom;
+        tab.label = savedCustom;
+      } else if (!tab.customTitle) {
+        tab.label = BrowserHost.prototype.resolveTabLabel.call(this, tab);
+      }
       tab.status = "running";
       tab.loading = false;
       tab.message = "Paste the copied prompt, add any images yourself because Zero Risk cannot transfer them, choose a model and effort, then press Sent";
@@ -2931,7 +3071,8 @@ class BrowserHost {
         prompt,
         manualSubmitTimeoutMs,
         effectiveTurnKind,
-        turnNumber,
+        resolvedTurnNumber,
+        { threadKey: effectiveThreadKey, autoTitleMeta },
       );
       tab.manualCompaction = compaction;
       if (this.getAutoCopyManualPrompt?.() !== false) {
@@ -4083,6 +4224,7 @@ module.exports = {
   BrowserHost,
   BrowserTurnCancelledError,
   CHATGPT_VIEWPORT_CSS,
+  formatAutoTabTitle,
   IDLE_BROWSER_URL,
   isChatGptCloudflareChallengeResponse,
   isNewChatUrl,

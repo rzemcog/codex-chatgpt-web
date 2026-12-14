@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
+import { basename } from "node:path";
 import { isReadableCompactionSummaryText, SUMMARY_PREFIX } from "../../responses/compaction";
-import type { CodexParsedRequest } from "../../types";
+import type { CodexContentPart, CodexParsedRequest } from "../../types";
 import { extractChatGptTurnIdentity } from "./environment";
 
 function messageText(item: Record<string, unknown>): string | undefined {
@@ -49,6 +50,75 @@ export function hasCompactionEpoch(parsed: CodexParsedRequest): boolean {
   return parsed.context.messages.some(
     message => message.role === "user" && isReadableCompactionSummaryText(message.content),
   );
+}
+
+export function chatGptThreadKey(
+  parsed: CodexParsedRequest,
+  namespace: string,
+): string | undefined {
+  const identity = extractChatGptTurnIdentity(parsed);
+  if (identity.threadId) {
+    return createHash("sha256").update(JSON.stringify({
+      namespace,
+      threadId: identity.threadId,
+    })).digest("hex");
+  }
+  if (identity.promptCacheKey) {
+    return createHash("sha256").update(JSON.stringify({
+      namespace,
+      promptCacheKey: identity.promptCacheKey,
+    })).digest("hex");
+  }
+  const firstNonCompactionUser = parsed.context.messages.find(
+    message => message.role === "user" && !isReadableCompactionSummaryText(message.content),
+  );
+  if (firstNonCompactionUser || parsed.context.systemPrompt?.length) {
+    return createHash("sha256").update(JSON.stringify({
+      namespace,
+      systemPrompt: parsed.context.systemPrompt ?? null,
+      rootUser: firstNonCompactionUser?.content ?? null,
+    })).digest("hex");
+  }
+  return undefined;
+}
+
+function codexContentText(content: string | CodexContentPart[]): string {
+  if (typeof content === "string") return content;
+  return content.filter(part => part.type === "text").map(part => part.text).join("\n");
+}
+
+function cleanUserPromptSnippet(raw: string): string {
+  let text = raw;
+  for (let i = 0; i < 6; i += 1) {
+    const next = text.replace(/<([a-zA-Z_][\w:-]*)(?:\s[^>]*)?>[\s\S]*?<\/\1>/g, " ");
+    if (next === text) break;
+    text = next;
+  }
+  text = text.replace(/<\/?[a-zA-Z_][\w:-]*(?:\s[^>]*)?>/g, " ");
+  const collapsed = text.replace(/\s+/g, " ").trim();
+  if (!collapsed) return "";
+  return collapsed.length > 40 ? `${collapsed.slice(0, 39).trimEnd()}…` : collapsed;
+}
+
+export function extractAutoTitleMeta(
+  parsed: CodexParsedRequest,
+  cwd?: string,
+): { project?: string; prompt?: string } | undefined {
+  const project = typeof cwd === "string" && cwd.trim() ? (basename(cwd.trim()) || undefined) : undefined;
+  let prompt: string | undefined;
+  for (const message of parsed.context.messages) {
+    if (message.role !== "user" || isReadableCompactionSummaryText(message.content)) continue;
+    const cleaned = cleanUserPromptSnippet(codexContentText(message.content));
+    if (cleaned) {
+      prompt = cleaned;
+      break;
+    }
+  }
+  if (!project && !prompt) return undefined;
+  return {
+    ...(project ? { project } : {}),
+    ...(prompt ? { prompt } : {}),
+  };
 }
 
 /** Full history remains canonical; a retained epoch receives only the suffix after its last assistant reply. */
