@@ -9,6 +9,7 @@ import {
   LauncherManualTurnFailedError,
   LauncherManualTurnTimedOutError,
   markLauncherManualTurnStarted,
+  readLauncherBrowserHostMaxTabs,
   releaseLauncherRetainedConversation,
   reportLauncherManualActivity,
   startLauncherManualTurn,
@@ -23,6 +24,7 @@ import { namespacedToolName, type AdapterEvent, type CodexContentPart, type Code
 import type { ProviderAdapter } from "../base";
 import { parseDataUrl } from "../image";
 import { ChatGptWebAdapterError, chatGptToolTimeoutError } from "./adapter-error";
+import { MAX_CHATGPT_BROWSER_TABS } from "./concurrency";
 import { ChatGptBrowserWorker, chatGptSuspensionClock, remainingStageBudgetMs } from "./browser-worker";
 import { extractChatGptTurnEnvironment, extractChatGptTurnIdentity, priorChatGptAbortedTurnIds } from "./environment";
 import { CHATGPT_WEB_LUNA_MODEL_ID, resolveChatGptWebModelMode, type ChatGptWebCapabilities } from "./model";
@@ -43,6 +45,7 @@ import {
   canonicalizeCompactionHandoff,
   existingStructuredCompactionRun,
   MAX_COMPACTION_HANDOFF_TIMEOUT_MS,
+  nextStructuredCompactionAttempt,
   requestRetainedCompactionHandoff,
   runStructuredCompactionOnce,
   settleActiveCompactionSource,
@@ -453,6 +456,7 @@ export function createChatGptWebAdapter(
         kind: "generation" | "submitted" | "multipart_acknowledged",
         part?: number,
       ) => void;
+      onCompactionAwaitingUser?: () => void;
     } = {},
   ): ChatGptTurnRuntime => {
     const manualRequest = isChatGptWebZeroRiskBackendModel(parsed.modelId);
@@ -651,10 +655,12 @@ export function createChatGptWebAdapter(
             abortSignal: browserAbort.signal,
           });
           launcherStarted = true;
+          if (parsed._compactionRequest) hooks.onCompactionAwaitingUser?.();
           await zeroRiskManualControl.waitSent(retainedLauncherDescriptor, owner, {
             abortSignal: browserAbort.signal,
           });
           await broker.confirmSafeTurnSent(activeToken, surfaceNonce);
+          if (parsed._compactionRequest) hooks.onCompactionProgress?.("submitted");
           submission.phase = "accepted";
           if (!parsed._compactionRequest) trace.push({
             kind: "commentary",
@@ -678,6 +684,7 @@ export function createChatGptWebAdapter(
               terminalFailure,
             ]);
             await zeroRiskManualControl.markStarted(retainedLauncherDescriptor, owner);
+            if (parsed._compactionRequest) hooks.onCompactionProgress?.("generation");
             if (!parsed._compactionRequest) trace.push({
               kind: "commentary",
               text: "> **Zero Risk connected**\n>\n> The Zero Risk plugin is connected. ChatGPT is now working through the native Codex harness; progress remains visible in the launcher.",
@@ -983,10 +990,14 @@ export function createChatGptWebAdapter(
               .update(compactionExecutionKey)
               .digest("hex")
               .slice(0, 12);
-            const freshCompactionTraceId = `${handoffTraceId}_${freshConversationPerTurn ? "fresh" : "fallback"}`;
             const compactionNativeIdentity = extractChatGptTurnIdentity(parsed);
             let sharedSummary = existingStructuredCompactionRun(compactionExecutionKey);
             if (!sharedSummary) {
+              const compactionAttempt = nextStructuredCompactionAttempt(compactionExecutionKey);
+              const baseFreshCompactionTraceId = `${handoffTraceId}_${freshConversationPerTurn ? "fresh" : "fallback"}`;
+              const freshCompactionTraceId = compactionAttempt === 1
+                ? baseFreshCompactionTraceId
+                : `${baseFreshCompactionTraceId}_retry${compactionAttempt}`;
               sharedSummary = runStructuredCompactionOnce(
                 compactionExecutionKey,
                 {
@@ -1057,7 +1068,13 @@ export function createChatGptWebAdapter(
                     handoffTimer = setTimeout(fireOrRearm, handoffTimeoutMs);
                     handoffTimer.unref?.();
                   };
-                  armHandoffDeadline();
+                  const pauseHandoffDeadline = (): void => {
+                    if (handoffTimer) {
+                      clearTimeout(handoffTimer);
+                      handoffTimer = undefined;
+                    }
+                  };
+                  if (!manualRequest) armHandoffDeadline();
                   const operationSignal = AbortSignal.any([operatorSignal, handoffDeadline.signal]);
                   const sourceConversationKey = chatGptConversationKey(parsed, executionNamespace);
                   const runFreshCompaction = async (reason: string): Promise<string> => {
@@ -1067,13 +1084,19 @@ export function createChatGptWebAdapter(
                     // Fresh compaction is a bounded phase. Each exact multipart acknowledgement
                     // and the final accepted compact prompt re-arms the five-minute liveness budget;
                     // transport time cannot consume the model-generation window.
-                    armHandoffDeadline();
+                    // In manual mode, defer arming until the user confirms Sent so waiting in
+                    // awaiting-user cannot trip the 5-minute handoff timeout.
+                    if (manualRequest) pauseHandoffDeadline();
+                    else armHandoffDeadline();
                     const fallbackRuntime = startRuntime(
                       parsed,
                       manualRequest ? environment : undefined,
                       freshCompactionTraceId,
                       turnCapabilities,
-                      { onCompactionProgress: armHandoffDeadline },
+                      {
+                        onCompactionProgress: armHandoffDeadline,
+                        onCompactionAwaitingUser: pauseHandoffDeadline,
+                      },
                     );
                     retainOwnershipUntil(fallbackRuntime.physicalSettlement);
                     try {
@@ -1287,6 +1310,11 @@ export function createChatGptWebAdapter(
           chatGptTurnSessions.retireAbortedOwnerTurns(ownerKey, abortedTurnIds, executionKey);
         }
         const traceId = chatGptWebTraceId(provider, parsed);
+        const configuredMaxTabs = readLauncherBrowserHostMaxTabs(
+          retainedLauncherDescriptor,
+          MAX_CHATGPT_BROWSER_TABS,
+        );
+        const maxActiveSessions = manualRequest ? Math.max(configuredMaxTabs, 32) : configuredMaxTabs;
         const session = await chatGptTurnSessions.getOrCreateAfterOwnerRetirement(
           executionKey,
           ownerKey,
@@ -1296,6 +1324,7 @@ export function createChatGptWebAdapter(
           nativeTurnId,
           nativeIdentity.threadId,
           chatGptInstructionLineage(parsed),
+          maxActiveSessions,
         );
         const roundKey = chatGptTurnRoundKey(parsed);
         const emitRoundEvents = (events: readonly AdapterEvent[]): void => {

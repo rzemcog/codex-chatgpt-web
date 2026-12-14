@@ -61,6 +61,7 @@ export interface LauncherBrowserHostDescriptor {
   idleUrl: string;
   surfaceId: string;
   surfaceTargets: Record<string, string>;
+  maxTabs?: number;
   createdAt: string;
 }
 
@@ -140,6 +141,12 @@ function assertDescriptorShape(value: unknown): LauncherBrowserHostDescriptor {
   if (typeof descriptor.createdAt !== "string" || Number.isNaN(Date.parse(descriptor.createdAt))) {
     throw new Error("Launcher browser descriptor has an invalid creation time");
   }
+  const maxTabs = typeof descriptor.maxTabs === "number"
+    && Number.isInteger(descriptor.maxTabs)
+    && descriptor.maxTabs >= 1
+    && descriptor.maxTabs <= 12
+    ? descriptor.maxTabs
+    : undefined;
   return {
     version: 3,
     kind: LAUNCHER_BROWSER_HOST_KIND,
@@ -152,6 +159,7 @@ function assertDescriptorShape(value: unknown): LauncherBrowserHostDescriptor {
     idleUrl: descriptor.idleUrl,
     surfaceId: descriptor.surfaceId,
     surfaceTargets: targets,
+    ...(maxTabs !== undefined ? { maxTabs } : {}),
     createdAt: descriptor.createdAt,
   };
 }
@@ -212,6 +220,19 @@ export async function inspectLauncherBrowserHostLiveness(
   }
   await assertCdpReady(descriptor, options.timeoutMs ?? 5_000);
   return descriptor;
+}
+
+export function readLauncherBrowserHostMaxTabs(
+  configuredPath: string | undefined,
+  fallback: number,
+): number {
+  if (!configuredPath) return fallback;
+  try {
+    const descriptor = readLauncherBrowserHostDescriptor(configuredPath);
+    return descriptor.maxTabs ?? fallback;
+  } catch {
+    return fallback;
+  }
 }
 
 export async function selectLauncherPage(
