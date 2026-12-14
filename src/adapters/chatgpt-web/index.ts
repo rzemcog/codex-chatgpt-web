@@ -634,6 +634,9 @@ export function createChatGptWebAdapter(
               : checkpointInput.parsed.context.messages.some(message => message.role === "assistant")
                 ? "retained"
                 : "initial";
+          const manualTurnNumber = checkpointInput.parsed.context.messages.filter(
+            message => message.role === "assistant",
+          ).length + 1;
           await zeroRiskManualControl.start(retainedLauncherDescriptor, {
             ...owner,
             prompt: compiled.text,
@@ -641,6 +644,7 @@ export function createChatGptWebAdapter(
             ...(conversationKey ? { conversationKey } : {}),
             ...(parsed._compactionRequest ? { compaction: true as const } : {}),
             turnKind: manualTurnKind,
+            turnNumber: manualTurnNumber,
           }, {
             abortSignal: browserAbort.signal,
           });

@@ -94,6 +94,7 @@ test("launcher state persists onboarding, language, and autostart atomically", (
       unfinalizedDetectMcpSilence: false,
       unfinalizedMcpSilenceSec: 90,
       unfinalizedOsNotification: true,
+      unfinalizedPlaySound: false,
       browserSmokePassed: false,
       browserSmokeVersion: null,
       sidebarOpen: true,
@@ -108,9 +109,10 @@ test("launcher state persists onboarding, language, and autostart atomically", (
       manualAlertOnRetained: true,
       manualAlertSoundPreset: "chime",
       manualAlertCustomSoundPath: null,
+      manualAlertEventSounds: {},
       manualAlertMode: "repeat",
       manualAlertRepeatIntervalSec: 10,
-      manualAlertConnectTimeoutSec: 20,
+      manualAlertConnectTimeoutSec: 60,
       manualAlertOsNotification: true,
       manualAlertFlashFrame: false,
     });
@@ -149,6 +151,7 @@ test("launcher state persists onboarding, language, and autostart atomically", (
       unfinalizedDetectMcpSilence: false,
       unfinalizedMcpSilenceSec: 90,
       unfinalizedOsNotification: true,
+      unfinalizedPlaySound: false,
       browserSmokePassed: true,
       browserSmokeVersion: "0.2.0",
       sidebarOpen: true,
@@ -163,9 +166,10 @@ test("launcher state persists onboarding, language, and autostart atomically", (
       manualAlertOnRetained: true,
       manualAlertSoundPreset: "chime",
       manualAlertCustomSoundPath: null,
+      manualAlertEventSounds: {},
       manualAlertMode: "repeat",
       manualAlertRepeatIntervalSec: 10,
-      manualAlertConnectTimeoutSec: 20,
+      manualAlertConnectTimeoutSec: 60,
       manualAlertOsNotification: true,
       manualAlertFlashFrame: false,
     });
@@ -255,6 +259,7 @@ test("persisted sidebar corruption is repaired without changing the rest of laun
       unfinalizedDetectMcpSilence: false,
       unfinalizedMcpSilenceSec: 90,
       unfinalizedOsNotification: true,
+      unfinalizedPlaySound: false,
       browserSmokePassed: false,
       browserSmokeVersion: null,
       sidebarOpen: true,
@@ -269,9 +274,10 @@ test("persisted sidebar corruption is repaired without changing the rest of laun
       manualAlertOnRetained: true,
       manualAlertSoundPreset: "chime",
       manualAlertCustomSoundPath: null,
+      manualAlertEventSounds: {},
       manualAlertMode: "repeat",
       manualAlertRepeatIntervalSec: 10,
-      manualAlertConnectTimeoutSec: 20,
+      manualAlertConnectTimeoutSec: 60,
       manualAlertOsNotification: true,
       manualAlertFlashFrame: false,
     });
@@ -324,6 +330,7 @@ test("unfinalized turn detection settings validate booleans and clamp integer ti
     assert.equal(defaults.unfinalizedDetectMcpSilence, false);
     assert.equal(defaults.unfinalizedMcpSilenceSec, 90);
     assert.equal(defaults.unfinalizedOsNotification, true);
+    assert.equal(defaults.unfinalizedPlaySound, false);
 
     fs.writeFileSync(file, JSON.stringify({
       ...defaults,
@@ -486,9 +493,10 @@ test("manual alert settings default, clamp bounds, and repair invalid persisted 
     assert.equal(initial.manualAlertCustomSoundPath, null);
     assert.equal(initial.manualAlertMode, "repeat");
     assert.equal(initial.manualAlertRepeatIntervalSec, 10);
-    assert.equal(initial.manualAlertConnectTimeoutSec, 20);
+    assert.equal(initial.manualAlertConnectTimeoutSec, 60);
     assert.equal(initial.manualAlertOsNotification, true);
     assert.equal(initial.manualAlertFlashFrame, false);
+    assert.deepEqual(initial.manualAlertEventSounds, {});
 
     const validated = validateManualAlertSettingsPatch({
       manualAlertsEnabled: true,
@@ -498,6 +506,10 @@ test("manual alert settings default, clamp bounds, and repair invalid persisted 
       manualAlertRepeatIntervalSec: 1,
       manualAlertConnectTimeoutSec: 999,
       manualAlertFlashFrame: true,
+      manualAlertEventSounds: {
+        unfinalized: { preset: "pulse", customSoundPath: null },
+        initial: { preset: "default", customSoundPath: null },
+      },
     });
     assert.deepEqual(validated, {
       manualAlertsEnabled: true,
@@ -507,7 +519,13 @@ test("manual alert settings default, clamp bounds, and repair invalid persisted 
       manualAlertRepeatIntervalSec: 2,
       manualAlertConnectTimeoutSec: 300,
       manualAlertFlashFrame: true,
+      manualAlertEventSounds: {
+        unfinalized: { preset: "pulse", customSoundPath: null },
+      },
     });
+    assert.throws(() => validateManualAlertSettingsPatch({
+      manualAlertEventSounds: { bogus: { preset: "bell", customSoundPath: null } },
+    }), /Invalid manual alert event key/);
     store.update(validated);
     const reloaded = createStateStore(file).read();
     assert.equal(reloaded.manualAlertsEnabled, true);

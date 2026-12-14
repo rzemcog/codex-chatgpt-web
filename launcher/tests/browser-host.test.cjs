@@ -4837,6 +4837,134 @@ test("manual alert state machine tracks turnKind, copy connect timeout, and mult
   assert.equal(fixture.alertStateSnapshot().tabs.length, 0);
 });
 
+test("unqueued waitManualTurnStart fast-path preserves turnKind for post-compaction alerts", async () => {
+  const alertSettings = {
+    manualAlertsEnabled: true,
+    manualAlertOnInitial: false,
+    manualAlertOnCompaction: true,
+    manualAlertOnPostCompaction: true,
+    manualAlertOnRetained: true,
+    manualAlertConnectTimeoutSec: 60,
+    manualAlertOsNotification: true,
+    manualAlertFlashFrame: false,
+  };
+  const notifications = [];
+  const fixture = Object.assign(Object.create(BrowserHost.prototype), {
+    manualOperation: null,
+    turnTabs: new Map(),
+    manualTurnQueue: [],
+    closedTurnOwners: new Map(),
+    userCancelledTurnOwners: new Map(),
+    manualTerminalSignals: new Map(),
+    manualCompletionSignals: new Map(),
+    selectedTabId: "home",
+    logger: { info() {}, warn() {} },
+    clipboard: { writeText() {} },
+    getManualAlertSettings: () => alertSettings,
+    publishAlertState() {},
+    notifyManualAlert: (info) => notifications.push(info),
+    lastAlertStateJson: null,
+    window: { contentView: { removeChildView() {} } },
+    view: null,
+    syncPowerSaveBlocker() {},
+    syncViewVisibility() {},
+    showWindow() {},
+    show() {},
+    hide() {},
+    publishState() {},
+    snapshot() {
+      return {
+        maxTabs: 5,
+        tabs: [...this.turnTabs.values()].map(tab => BrowserHost.prototype.tabSnapshot.call(this, tab)),
+      };
+    },
+    writeDescriptor() {},
+    createManualTurnTab(traceId, helperPid, conversationKey, prompt, manualSubmitTimeoutMs, turnKind = "initial", turnNumber = undefined) {
+      const tab = {
+        id: "tab-fast-post-compact",
+        traceId,
+        helperPid,
+        conversationKey,
+        label: "ChatGPT 1",
+        turnNumber: turnNumber ?? 1,
+        status: "running",
+        loading: false,
+        interactionMode: "manual",
+        manualState: "awaiting-user",
+        manualTurnKind: turnKind,
+        manualSubmitTimeoutMs,
+        manualDeadlineAt: Date.now() + manualSubmitTimeoutMs,
+        manualDeadlineTimer: null,
+        alertNeedsAttention: false,
+        alertConnectWarning: false,
+        alertConnectTimer: null,
+        manualWaiters: new Set(),
+        manualTerminalWaiters: new Set(),
+        manualTerminalResolutionSuppressed: false,
+        prompt,
+        promptDigest: createHash("sha256").update(prompt).digest("hex"),
+        manualConversationReused: false,
+        sentAt: null,
+        view: { webContents: { isDestroyed: () => true, close() {} } },
+      };
+      this.turnTabs.set(tab.id, tab);
+      return tab;
+    },
+  });
+
+  const lease = await fixture.waitManualTurnStart(
+    "trace-post-compact-fast",
+    202,
+    "post-compaction prompt",
+    "k".repeat(64),
+    undefined,
+    false,
+    { turnKind: "post-compaction", turnNumber: 4 },
+  );
+  assert.equal(lease.tabId, "tab-fast-post-compact");
+  const tab = fixture.turnTabs.get("tab-fast-post-compact");
+  assert.equal(tab.manualTurnKind, "post-compaction");
+  assert.equal(tab.turnNumber, 4);
+  assert.equal(tab.alertNeedsAttention, true);
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].turnKind, "post-compaction");
+  assert.equal(notifications[0].turnNumber, 4);
+  assert.equal(fixture.alertStateSnapshot().active, true);
+  assert.equal(fixture.alertStateSnapshot().activeEvent, "post-compaction");
+  fixture.cancelManualTurn("trace-post-compact-fast", 202);
+});
+
+test("alertStateSnapshot includes unfinalized tabs when playSoundEnabled is true and orders activeEvent by priority", () => {
+  const settings = {
+    webRequestEnabled: true,
+    webRequestGraceSec: 1,
+    mcpSilenceEnabled: false,
+    mcpSilenceSec: 15,
+    osNotificationEnabled: false,
+    playSoundEnabled: true,
+  };
+  const host = Object.assign(Object.create(BrowserHost.prototype), {
+    turnTabs: new Map([
+      ["t-init", { id: "t-init", label: "ChatGPT 1", interactionMode: "manual", manualState: "awaiting-user", manualTurnKind: "initial", alertNeedsAttention: true, alertConnectWarning: false }],
+      ["t-ret", { id: "t-ret", label: "ChatGPT 2", interactionMode: "manual", manualState: "awaiting-user", manualTurnKind: "retained", alertNeedsAttention: true, alertConnectWarning: false }],
+      ["t-warn", { id: "t-warn", label: "ChatGPT 3", interactionMode: "manual", manualState: "sent", manualTurnKind: "initial", alertNeedsAttention: true, alertConnectWarning: true }],
+      ["t-unfin", { id: "t-unfin", label: "ChatGPT 4", interactionMode: "manual", manualState: "running", manualTurnKind: "initial", alertNeedsAttention: false, alertConnectWarning: false, unfinalizedSuspected: true }],
+    ]),
+    getUnfinalizedDetectionSettings: () => settings,
+  });
+
+  assert.equal(host.alertStateSnapshot().activeEvent, "unfinalized");
+  settings.playSoundEnabled = false;
+  assert.equal(host.alertStateSnapshot().activeEvent, "connect-warning");
+  host.turnTabs.delete("t-warn");
+  assert.equal(host.alertStateSnapshot().activeEvent, "retained");
+  host.turnTabs.delete("t-ret");
+  assert.equal(host.alertStateSnapshot().activeEvent, "initial");
+  host.turnTabs.delete("t-init");
+  assert.equal(host.alertStateSnapshot().active, false);
+  assert.equal(host.alertStateSnapshot().activeEvent, null);
+});
+
 function unfinalizedDetectionFixture(overrides = {}) {
   const notifications = [];
   const published = [];

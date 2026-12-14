@@ -621,7 +621,7 @@ function registerIpc({ logger, stateStore }) {
     smokePassed: smokePassedThisSession || smokePassedForCurrentVersion(stateStore.read()),
     operation: lastOperation,
     update: updateController?.getState() ?? { status: "disabled" },
-    alertState: browserHost?.alertStateSnapshot?.() ?? { active: false, tabs: [] },
+    alertState: browserHost?.alertStateSnapshot?.() ?? { active: false, activeEvent: null, tabs: [] },
   }));
 
   handle("launcher:set-language", (_event, language) => {
@@ -1121,7 +1121,8 @@ function registerIpc({ logger, stateStore }) {
     }
     if (key === "unfinalizedDetectWebRequest"
       || key === "unfinalizedDetectMcpSilence"
-      || key === "unfinalizedOsNotification") {
+      || key === "unfinalizedOsNotification"
+      || key === "unfinalizedPlaySound") {
       const state = stateStore.update({ [key]: value === true });
       browserHost?.refreshUnfinalizedDetection?.();
       return state;
@@ -1463,6 +1464,7 @@ async function start() {
         mcpSilenceEnabled: state.unfinalizedDetectMcpSilence,
         mcpSilenceSec: state.unfinalizedMcpSilenceSec,
         osNotificationEnabled: state.unfinalizedOsNotification,
+        playSoundEnabled: state.unfinalizedPlaySound,
       };
     },
   });
