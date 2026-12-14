@@ -33,6 +33,7 @@ import type {
   ManualAlertState,
   OperationState,
   PromptProfile,
+  PromptProfileBaseDefaults,
   PromptProfilesSnapshot,
   Surface,
 } from "./types";
@@ -2490,20 +2491,79 @@ function SettingsSurface({
   );
 }
 
-function emptyProfileDraft(): Omit<PromptProfile, "builtIn"> {
+function emptyProfileDraft(
+  baseDefaults?: Record<BuiltInPromptProfileId, PromptProfileBaseDefaults>,
+): Omit<PromptProfile, "builtIn"> {
+  const base = baseDefaults?.compact;
   return {
     id: "",
     name: "",
     baseProfile: "compact",
     exposeAsModel: true,
-    slimResumePrompt: true,
-    slimCompactionPrompt: true,
+    slimResumePrompt: base?.slimResumePrompt ?? true,
+    slimCompactionPrompt: base?.slimCompactionPrompt ?? true,
     sharedContract: "",
     transportContract: "",
     answerContract: "",
     compactPrompt: "",
     mcpInstructions: "",
   };
+}
+
+function PromptExpertPreview({
+  baseDefaults,
+  copy,
+  profile,
+}: {
+  baseDefaults: Record<BuiltInPromptProfileId, PromptProfileBaseDefaults>;
+  copy: Copy;
+  profile: PromptProfile;
+}) {
+  const base = baseDefaults[profile.baseProfile];
+  const sections = [
+    { key: "sharedContract" as const, label: copy.promptProfileSharedContract },
+    { key: "transportContract" as const, label: copy.promptProfileTransportContract },
+    { key: "answerContract" as const, label: copy.promptProfileAnswerContract },
+    { key: "compactPrompt" as const, label: copy.promptProfileCompactPrompt },
+    { key: "mcpInstructions" as const, label: copy.promptProfileMcpInstructions },
+  ].map(({ key, label }) => {
+    const override = profile[key];
+    const overridden = typeof override === "string" && override.trim().length > 0;
+    const text = overridden ? override : base[key];
+    return { key, label, overridden, text };
+  });
+
+  const totalChars = sections.reduce((sum, item) => sum + item.text.length, 0);
+  const approxTokens = Math.ceil(totalChars / 4);
+
+  return (
+    <div className="prompt-expert-panel">
+      <div className="prompt-expert-summary">
+        <span>
+          {copy.promptProfileExpertSlimFlags}:{" "}
+          <code>slimResumePrompt={profile.slimResumePrompt ? copy.promptProfileExpertOn : copy.promptProfileExpertOff}</code>
+          {", "}
+          <code>slimCompactionPrompt={profile.slimCompactionPrompt ? copy.promptProfileExpertOn : copy.promptProfileExpertOff}</code>
+        </span>
+        <span className="prompt-expert-size">
+          {copy.promptProfileExpertSize
+            .replace("{chars}", () => totalChars.toLocaleString())
+            .replace("{tokens}", () => approxTokens.toLocaleString())}
+        </span>
+      </div>
+      {sections.map((section) => (
+        <div className="prompt-expert-section" key={section.key}>
+          <div className="prompt-expert-section-header">
+            <span>{section.label}</span>
+            <span className={`prompt-expert-badge${section.overridden ? " is-overridden" : ""}`}>
+              {section.overridden ? copy.promptProfileExpertOverridden : copy.promptProfileExpertInherited}
+            </span>
+          </div>
+          <pre className="prompt-expert-pre">{section.text}</pre>
+        </div>
+      ))}
+    </div>
+  );
 }
 
 function PromptProfilesSection({
@@ -2524,6 +2584,9 @@ function PromptProfilesSection({
   const [profilesSnapshot, setProfilesSnapshot] = useState<PromptProfilesSnapshot | null>(null);
   const [editing, setEditing] = useState<Omit<PromptProfile, "builtIn"> | null>(null);
   const [isNew, setIsNew] = useState(false);
+  const [slimFlagsDirty, setSlimFlagsDirty] = useState(false);
+  const [showDefaultExpert, setShowDefaultExpert] = useState(false);
+  const [expandedProfileId, setExpandedProfileId] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -2552,15 +2615,30 @@ function PromptProfilesSection({
     setBusy(true);
     setError(null);
     try {
-      const result = await api!.savePromptProfile(editing);
+      const payload: Omit<PromptProfile, "builtIn"> = {
+        id: editing.id,
+        name: editing.name,
+        baseProfile: editing.baseProfile,
+        exposeAsModel: editing.exposeAsModel,
+        slimResumePrompt: editing.slimResumePrompt,
+        slimCompactionPrompt: editing.slimCompactionPrompt,
+        ...(editing.sharedContract?.trim() ? { sharedContract: editing.sharedContract } : {}),
+        ...(editing.transportContract?.trim() ? { transportContract: editing.transportContract } : {}),
+        ...(editing.answerContract?.trim() ? { answerContract: editing.answerContract } : {}),
+        ...(editing.compactPrompt?.trim() ? { compactPrompt: editing.compactPrompt } : {}),
+        ...(editing.mcpInstructions?.trim() ? { mcpInstructions: editing.mcpInstructions } : {}),
+      };
+      const result = await api!.savePromptProfile(payload);
       setProfilesSnapshot({
         filePath: result.filePath,
         defaultProfileId: result.defaultProfileId,
         profiles: result.profiles,
+        baseDefaults: result.baseDefaults,
       });
       updateState(result.state);
       setEditing(null);
       setIsNew(false);
+      setSlimFlagsDirty(false);
     } catch (cause) {
       setError(messageOf(cause));
     } finally {
@@ -2577,11 +2655,16 @@ function PromptProfilesSection({
         filePath: result.filePath,
         defaultProfileId: result.defaultProfileId,
         profiles: result.profiles,
+        baseDefaults: result.baseDefaults,
       });
       updateState(result.state);
       if (editing?.id === id) {
         setEditing(null);
         setIsNew(false);
+        setSlimFlagsDirty(false);
+      }
+      if (expandedProfileId === id) {
+        setExpandedProfileId(null);
       }
     } catch (cause) {
       setError(messageOf(cause));
@@ -2593,6 +2676,36 @@ function PromptProfilesSection({
   const profiles = profilesSnapshot?.profiles ?? [];
   const defaultProfileId = profilesSnapshot?.defaultProfileId ?? "standard";
   const resolvedPath = profilesSnapshot?.filePath || filePathHint;
+  const baseDefaults = profilesSnapshot?.baseDefaults;
+  const activeDefaultProfile = profiles.find((p) => p.id === defaultProfileId) ?? profiles[0] ?? null;
+  const editingBaseDefaults = editing ? baseDefaults?.[editing.baseProfile] : undefined;
+
+  const fillFromBase = () => {
+    if (!editing || !editingBaseDefaults) return;
+    setEditing({
+      ...editing,
+      sharedContract: editing.sharedContract?.trim() ? editing.sharedContract : editingBaseDefaults.sharedContract,
+      transportContract: editing.transportContract?.trim() ? editing.transportContract : editingBaseDefaults.transportContract,
+      answerContract: editing.answerContract?.trim() ? editing.answerContract : editingBaseDefaults.answerContract,
+      compactPrompt: editing.compactPrompt?.trim() ? editing.compactPrompt : editingBaseDefaults.compactPrompt,
+      mcpInstructions: editing.mcpInstructions?.trim() ? editing.mcpInstructions : editingBaseDefaults.mcpInstructions,
+    });
+  };
+
+  const resetToBase = () => {
+    if (!editing) return;
+    setSlimFlagsDirty(false);
+    setEditing({
+      ...editing,
+      slimResumePrompt: editingBaseDefaults?.slimResumePrompt ?? editing.baseProfile === "compact",
+      slimCompactionPrompt: editingBaseDefaults?.slimCompactionPrompt ?? editing.baseProfile === "compact",
+      sharedContract: "",
+      transportContract: "",
+      answerContract: "",
+      compactPrompt: "",
+      mcpInstructions: "",
+    });
+  };
 
   return (
     <div className="prompt-profiles-section">
@@ -2611,7 +2724,7 @@ function PromptProfilesSection({
         })()}
       </p>
       <div className="settings-list">
-        <SettingRow body="" label={copy.defaultPromptProfile}>
+        <SettingRow body={copy.defaultPromptProfileBody} label={copy.defaultPromptProfile}>
           <select
             aria-label={copy.defaultPromptProfile}
             className="prompt-profile-select"
@@ -2631,10 +2744,30 @@ function PromptProfilesSection({
           </select>
         </SettingRow>
       </div>
+      {activeDefaultProfile && baseDefaults ? (
+        <div className="prompt-expert-toggle-row">
+          <SecondaryButton
+            disabled={busy}
+            onClick={() => setShowDefaultExpert((prev) => !prev)}
+          >
+            {showDefaultExpert ? copy.promptProfileHideExpertView : copy.promptProfileShowExpertView}
+          </SecondaryButton>
+          {showDefaultExpert ? (
+            <PromptExpertPreview
+              baseDefaults={baseDefaults}
+              copy={copy}
+              profile={activeDefaultProfile}
+            />
+          ) : null}
+        </div>
+      ) : null}
 
       <div className="prompt-profile-list">
-        {profiles.map((profile) => (
-          <div className="prompt-profile-item" key={profile.id}>
+        {profiles.map((profile) => {
+          const isExpanded = expandedProfileId === profile.id;
+          return (
+            <div className="prompt-profile-item-wrap" key={profile.id}>
+              <div className="prompt-profile-item">
             <div className="prompt-profile-meta">
               <strong>{profile.name}</strong>
               <small>
@@ -2643,36 +2776,52 @@ function PromptProfilesSection({
                 {profile.exposeAsModel ? ` · ${copy.promptProfileModelRoutePrefix} chatgpt-web/zero-risk/${profile.id}` : ""}
               </small>
             </div>
-            {!profile.builtIn ? (
-              <div className="manual-turn-actions">
+            <div className="manual-turn-actions">
+              {baseDefaults ? (
                 <SecondaryButton
                   disabled={busy}
-                  onClick={() => {
-                    setIsNew(false);
-                    setEditing({
-                      id: profile.id,
-                      name: profile.name,
-                      baseProfile: profile.baseProfile,
-                      exposeAsModel: profile.exposeAsModel,
-                      slimResumePrompt: profile.slimResumePrompt,
-                      slimCompactionPrompt: profile.slimCompactionPrompt,
-                      sharedContract: profile.sharedContract ?? "",
-                      transportContract: profile.transportContract ?? "",
-                      answerContract: profile.answerContract ?? "",
-                      compactPrompt: profile.compactPrompt ?? "",
-                      mcpInstructions: profile.mcpInstructions ?? "",
-                    });
-                  }}
+                  onClick={() => setExpandedProfileId(isExpanded ? null : profile.id)}
                 >
-                  {copy.editPromptProfile}
+                  {isExpanded ? copy.promptProfileExpertHide : copy.promptProfileExpertToggle}
                 </SecondaryButton>
-                <SecondaryButton disabled={busy} onClick={() => void deleteProfile(profile.id)}>
-                  {copy.deletePromptProfile}
-                </SecondaryButton>
-              </div>
-            ) : null}
+              ) : null}
+              {!profile.builtIn ? (
+                <>
+                  <SecondaryButton
+                    disabled={busy}
+                    onClick={() => {
+                      setIsNew(false);
+                      setSlimFlagsDirty(false);
+                      setEditing({
+                        id: profile.id,
+                        name: profile.name,
+                        baseProfile: profile.baseProfile,
+                        exposeAsModel: profile.exposeAsModel,
+                        slimResumePrompt: profile.slimResumePrompt,
+                        slimCompactionPrompt: profile.slimCompactionPrompt,
+                        sharedContract: profile.sharedContract ?? "",
+                        transportContract: profile.transportContract ?? "",
+                        answerContract: profile.answerContract ?? "",
+                        compactPrompt: profile.compactPrompt ?? "",
+                        mcpInstructions: profile.mcpInstructions ?? "",
+                      });
+                    }}
+                  >
+                    {copy.editPromptProfile}
+                  </SecondaryButton>
+                  <SecondaryButton disabled={busy} onClick={() => void deleteProfile(profile.id)}>
+                    {copy.deletePromptProfile}
+                  </SecondaryButton>
+                </>
+              ) : null}
+            </div>
           </div>
-        ))}
+          {isExpanded && baseDefaults ? (
+            <PromptExpertPreview baseDefaults={baseDefaults} copy={copy} profile={profile} />
+          ) : null}
+        </div>
+        );
+        })}
       </div>
 
       {!editing ? (
@@ -2681,7 +2830,8 @@ function PromptProfilesSection({
             disabled={busy}
             onClick={() => {
               setIsNew(true);
-              setEditing(emptyProfileDraft());
+              setSlimFlagsDirty(false);
+              setEditing(emptyProfileDraft(baseDefaults));
             }}
           >
             {copy.createPromptProfile}
@@ -2711,45 +2861,83 @@ function PromptProfilesSection({
             <span>{copy.promptProfileBase}</span>
             <select
               disabled={busy}
-              onChange={(event) => setEditing({ ...editing, baseProfile: event.target.value as BuiltInPromptProfileId })}
+              onChange={(event) => {
+                const nextBase = event.target.value as BuiltInPromptProfileId;
+                const nextDefaults = baseDefaults?.[nextBase];
+                const shouldSyncSlim = isNew || !slimFlagsDirty;
+                setEditing({
+                  ...editing,
+                  baseProfile: nextBase,
+                  ...(shouldSyncSlim
+                    ? {
+                        slimResumePrompt: nextDefaults?.slimResumePrompt ?? nextBase === "compact",
+                        slimCompactionPrompt: nextDefaults?.slimCompactionPrompt ?? nextBase === "compact",
+                      }
+                    : {}),
+                });
+              }}
               value={editing.baseProfile}
             >
               <option value="standard">standard</option>
               <option value="compact">compact</option>
             </select>
           </label>
-          <label className="prompt-profile-checkbox">
-            <input
-              checked={editing.exposeAsModel}
-              disabled={busy}
-              onChange={(event) => setEditing({ ...editing, exposeAsModel: event.target.checked })}
-              type="checkbox"
-            />
-            <span>{copy.promptProfileExposeAsModel}</span>
-          </label>
-          <label className="prompt-profile-checkbox">
-            <input
-              checked={editing.slimResumePrompt}
-              disabled={busy}
-              onChange={(event) => setEditing({ ...editing, slimResumePrompt: event.target.checked })}
-              type="checkbox"
-            />
-            <span>{copy.promptProfileSlimResume}</span>
-          </label>
-          <label className="prompt-profile-checkbox">
-            <input
-              checked={editing.slimCompactionPrompt}
-              disabled={busy}
-              onChange={(event) => setEditing({ ...editing, slimCompactionPrompt: event.target.checked })}
-              type="checkbox"
-            />
-            <span>{copy.promptProfileSlimCompaction}</span>
-          </label>
+          <div className="prompt-profile-checkbox-group">
+            <label className="prompt-profile-checkbox">
+              <input
+                checked={editing.exposeAsModel}
+                disabled={busy}
+                onChange={(event) => setEditing({ ...editing, exposeAsModel: event.target.checked })}
+                type="checkbox"
+              />
+              <span>{copy.promptProfileExposeAsModel}</span>
+            </label>
+            <small className="prompt-profile-hint">{copy.promptProfileExposeAsModelHint}</small>
+          </div>
+          <div className="prompt-profile-checkbox-group">
+            <label className="prompt-profile-checkbox">
+              <input
+                checked={editing.slimResumePrompt}
+                disabled={busy}
+                onChange={(event) => {
+                  setSlimFlagsDirty(true);
+                  setEditing({ ...editing, slimResumePrompt: event.target.checked });
+                }}
+                type="checkbox"
+              />
+              <span>{copy.promptProfileSlimResume}</span>
+            </label>
+            <small className="prompt-profile-hint">{copy.promptProfileSlimResumeHint}</small>
+          </div>
+          <div className="prompt-profile-checkbox-group">
+            <label className="prompt-profile-checkbox">
+              <input
+                checked={editing.slimCompactionPrompt}
+                disabled={busy}
+                onChange={(event) => {
+                  setSlimFlagsDirty(true);
+                  setEditing({ ...editing, slimCompactionPrompt: event.target.checked });
+                }}
+                type="checkbox"
+              />
+              <span>{copy.promptProfileSlimCompaction}</span>
+            </label>
+            <small className="prompt-profile-hint">{copy.promptProfileSlimCompactionHint}</small>
+          </div>
+          <div className="prompt-profile-editor-tools">
+            <SecondaryButton disabled={busy || !editingBaseDefaults} onClick={fillFromBase}>
+              {copy.promptProfileFillFromBase}
+            </SecondaryButton>
+            <SecondaryButton disabled={busy} onClick={resetToBase}>
+              {copy.promptProfileResetToBase}
+            </SecondaryButton>
+          </div>
           <label className="prompt-profile-field">
             <span>{copy.promptProfileSharedContract}</span>
             <textarea
               disabled={busy}
               onChange={(event) => setEditing({ ...editing, sharedContract: event.target.value })}
+              placeholder={editingBaseDefaults?.sharedContract ?? ""}
               rows={3}
               value={editing.sharedContract ?? ""}
             />
@@ -2759,6 +2947,7 @@ function PromptProfilesSection({
             <textarea
               disabled={busy}
               onChange={(event) => setEditing({ ...editing, transportContract: event.target.value })}
+              placeholder={editingBaseDefaults?.transportContract ?? ""}
               rows={3}
               value={editing.transportContract ?? ""}
             />
@@ -2768,6 +2957,7 @@ function PromptProfilesSection({
             <textarea
               disabled={busy}
               onChange={(event) => setEditing({ ...editing, answerContract: event.target.value })}
+              placeholder={editingBaseDefaults?.answerContract ?? ""}
               rows={2}
               value={editing.answerContract ?? ""}
             />
@@ -2777,6 +2967,7 @@ function PromptProfilesSection({
             <textarea
               disabled={busy}
               onChange={(event) => setEditing({ ...editing, compactPrompt: event.target.value })}
+              placeholder={editingBaseDefaults?.compactPrompt ?? ""}
               rows={3}
               value={editing.compactPrompt ?? ""}
             />
@@ -2786,12 +2977,13 @@ function PromptProfilesSection({
             <textarea
               disabled={busy}
               onChange={(event) => setEditing({ ...editing, mcpInstructions: event.target.value })}
+              placeholder={editingBaseDefaults?.mcpInstructions ?? ""}
               rows={2}
               value={editing.mcpInstructions ?? ""}
             />
           </label>
           <div className="manual-turn-actions">
-            <SecondaryButton disabled={busy} onClick={() => { setEditing(null); setIsNew(false); }}>
+            <SecondaryButton disabled={busy} onClick={() => { setEditing(null); setIsNew(false); setSlimFlagsDirty(false); }}>
               {copy.cancelPromptProfileEdit}
             </SecondaryButton>
             <PrimaryButton disabled={busy || !editing.id} onClick={() => void saveDraft()}>
