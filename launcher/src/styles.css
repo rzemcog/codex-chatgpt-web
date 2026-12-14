@@ -1037,6 +1037,22 @@ code {
   cursor: not-allowed;
 }
 
+.setting-text-input {
+  width: 220px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xs);
+  background: var(--color-background-control);
+  color: var(--color-text-primary);
+  font-size: var(--text-sm);
+}
+
+.setting-text-input:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .manual-turn-actions {
   display: flex;
   align-items: center;

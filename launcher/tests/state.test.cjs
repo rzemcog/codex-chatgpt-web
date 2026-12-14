@@ -108,6 +108,7 @@ test("launcher state persists onboarding, language, and autostart atomically", (
       mcpGuideStep: 0,
       sessionRefreshReminderAt: null,
       customTabTitles: {},
+      tabTitleTemplate: "{project}: {prompt}",
       manualAlertsEnabled: false,
       manualAlertOnInitial: false,
       manualAlertOnCompaction: true,
@@ -172,6 +173,7 @@ test("launcher state persists onboarding, language, and autostart atomically", (
       mcpGuideStep: 0,
       sessionRefreshReminderAt: null,
       customTabTitles: {},
+      tabTitleTemplate: "{project}: {prompt}",
       manualAlertsEnabled: false,
       manualAlertOnInitial: false,
       manualAlertOnCompaction: true,
@@ -287,6 +289,7 @@ test("persisted sidebar corruption is repaired without changing the rest of laun
       mcpGuideStep: 0,
       sessionRefreshReminderAt: null,
       customTabTitles: {},
+      tabTitleTemplate: "{project}: {prompt}",
       manualAlertsEnabled: false,
       manualAlertOnInitial: false,
       manualAlertOnCompaction: true,
@@ -642,3 +645,26 @@ test("compaction connect timeout, sent-stream detection, phase indicator, badge,
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("tabTitleTemplate defaults, trims to 120 chars, allows empty string, and repairs non-strings", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-web-gpt-title-template-"));
+  const file = path.join(root, "state.json");
+  try {
+    const store = createStateStore(file);
+    assert.equal(store.read().tabTitleTemplate, "{project}: {prompt}");
+
+    const longTemplate = `  ${"x".repeat(150)}  `;
+    const updated = store.update({ tabTitleTemplate: longTemplate });
+    assert.equal(updated.tabTitleTemplate, "x".repeat(120));
+    assert.equal(createStateStore(file).read().tabTitleTemplate, "x".repeat(120));
+
+    store.update({ tabTitleTemplate: "   " });
+    assert.equal(createStateStore(file).read().tabTitleTemplate, "");
+
+    fs.writeFileSync(file, JSON.stringify({ version: 1, tabTitleTemplate: 42 }));
+    assert.equal(createStateStore(file).read().tabTitleTemplate, "{project}: {prompt}");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+

@@ -10,6 +10,8 @@ const MAX_BROWSER_TABS = 12;
 const DEFAULT_MAX_BROWSER_TABS = 5;
 const MAX_CUSTOM_TAB_TITLE_LENGTH = 100;
 const MAX_CUSTOM_TAB_TITLES = 200;
+const DEFAULT_TAB_TITLE_TEMPLATE = "{project}: {prompt}";
+const MAX_TAB_TITLE_TEMPLATE_LENGTH = 120;
 const SESSION_REFRESH_REMINDER_INTERVAL_MS = 48 * 60 * 60 * 1000;
 const MANUAL_ALERT_SOUND_PRESETS = new Set(["chime", "double-beep", "bell", "pulse", "custom"]);
 const MANUAL_ALERT_EVENT_KEYS = new Set([
@@ -82,6 +84,7 @@ const DEFAULT_STATE = Object.freeze({
   mcpGuideStep: 0,
   sessionRefreshReminderAt: null,
   customTabTitles: Object.freeze({}),
+  tabTitleTemplate: DEFAULT_TAB_TITLE_TEMPLATE,
   manualAlertsEnabled: false,
   manualAlertOnInitial: false,
   manualAlertOnCompaction: true,
@@ -134,6 +137,11 @@ function sanitizeCustomTabTitles(raw) {
     return Object.fromEntries(entries.slice(-MAX_CUSTOM_TAB_TITLES));
   }
   return Object.fromEntries(entries);
+}
+
+function sanitizeTabTitleTemplate(value) {
+  if (typeof value !== "string") return DEFAULT_TAB_TITLE_TEMPLATE;
+  return value.trim().slice(0, MAX_TAB_TITLE_TEMPLATE_LENGTH).trim();
 }
 
 function clampInteger(value, min, max, fallback) {
@@ -284,6 +292,7 @@ function readState(filePath) {
       if (state[key] !== undefined && typeof state[key] !== "boolean") delete state[key];
     }
     state.customTabTitles = sanitizeCustomTabTitles(state.customTabTitles);
+    state.tabTitleTemplate = sanitizeTabTitleTemplate(state.tabTitleTemplate);
     state.manualAlertEventSounds = sanitizeManualAlertEventSounds(state.manualAlertEventSounds);
     return state;
   } catch {
@@ -421,6 +430,9 @@ function createStateStore(filePath) {
       if (patch && Object.hasOwn(patch, "customTabTitles")) {
         next.customTabTitles = sanitizeCustomTabTitles(patch.customTabTitles);
       }
+      if (patch && Object.hasOwn(patch, "tabTitleTemplate")) {
+        next.tabTitleTemplate = sanitizeTabTitleTemplate(patch.tabTitleTemplate);
+      }
       writeState(filePath, next);
       state = next;
       return structuredClone(next);
@@ -430,8 +442,10 @@ function createStateStore(filePath) {
 
 module.exports = {
   DEFAULT_MAX_BROWSER_TABS,
+  DEFAULT_TAB_TITLE_TEMPLATE,
   MANUAL_ALERT_COMPACTION_CONNECT_TIMEOUT_MAX_SEC,
   MANUAL_ALERT_COMPACTION_CONNECT_TIMEOUT_MIN_SEC,
+  MAX_TAB_TITLE_TEMPLATE_LENGTH,
   MANUAL_ALERT_CONNECT_TIMEOUT_MAX_SEC,
   MANUAL_ALERT_CONNECT_TIMEOUT_MIN_SEC,
   MANUAL_ALERT_REPEAT_MAX_SEC,

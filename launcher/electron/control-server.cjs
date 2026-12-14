@@ -218,6 +218,23 @@ class BrowserControlServer {
             && (!Number.isInteger(body.turnNumber) || body.turnNumber < 1)) {
             throw new Error("manual turn number is invalid");
           }
+          if (body.threadKey !== undefined
+            && (typeof body.threadKey !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(body.threadKey))) {
+            throw new Error("threadKey is invalid");
+          }
+          if (body.autoTitleMeta !== undefined) {
+            if (!body.autoTitleMeta || typeof body.autoTitleMeta !== "object" || Array.isArray(body.autoTitleMeta)) {
+              throw new Error("autoTitleMeta is invalid");
+            }
+            if (body.autoTitleMeta.project !== undefined
+              && (typeof body.autoTitleMeta.project !== "string" || body.autoTitleMeta.project.length > 100)) {
+              throw new Error("autoTitleMeta.project is invalid");
+            }
+            if (body.autoTitleMeta.prompt !== undefined
+              && (typeof body.autoTitleMeta.prompt !== "string" || body.autoTitleMeta.prompt.length > 100)) {
+              throw new Error("autoTitleMeta.prompt is invalid");
+            }
+          }
           const acquisition = new AbortController();
           const onClose = () => {
             if (!response.writableFinished) acquisition.abort(new Error("Manual turn start caller disconnected"));
@@ -239,6 +256,8 @@ class BrowserControlServer {
                     observerTimeoutMs: MANUAL_SENT_OBSERVER_TIMEOUT_MS,
                     turnKind: body.turnKind,
                     turnNumber: body.turnNumber,
+                    threadKey: body.threadKey,
+                    autoTitleMeta: body.autoTitleMeta,
                   },
                 )
               : host.beginManualTurn(
@@ -250,6 +269,10 @@ class BrowserControlServer {
                   body.compaction === true,
                   body.turnKind,
                   body.turnNumber,
+                  {
+                    threadKey: body.threadKey,
+                    autoTitleMeta: body.autoTitleMeta,
+                  },
                 );
           } finally {
             response.off("close", onClose);

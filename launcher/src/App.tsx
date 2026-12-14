@@ -1123,6 +1123,20 @@ function BrowserSurface({
                 </span>
               ) : null}
               {tab.loading ? <i className="tab-spinner" /> : <StateDot pulse={pulse} state={phase} />}
+              {!editing ? (
+                <button
+                  aria-label={copy.renameTab}
+                  className="browser-tab-rename-btn"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    startEditingTab(tab);
+                  }}
+                  title={copy.renameTab}
+                  type="button"
+                >
+                  <Icon name="pencil" />
+                </button>
+              ) : null}
               {tab.closable ? (
                 <button
                   aria-label={copy.hideTab}
@@ -1898,11 +1912,15 @@ function SettingsSurface({
   const currentPluginName = snapshot.connectorNames[snapshot.state.browserInteractionMode];
   const [nameSuffix, setNameSuffix] = useState(currentPluginName.slice(6));
   const [confirmNameChange, setConfirmNameChange] = useState(false);
+  const [tabTitleTemplate, setTabTitleTemplate] = useState(snapshot.state.tabTitleTemplate);
   const proposedName = `Codex ${nameSuffix.trim()}`;
   useEffect(() => {
     setNameSuffix(currentPluginName.slice(6));
     setConfirmNameChange(false);
   }, [currentPluginName]);
+  useEffect(() => {
+    setTabTitleTemplate(snapshot.state.tabTitleTemplate);
+  }, [snapshot.state.tabTitleTemplate]);
   const changePluginName = async () => {
     setBusy(true);
     setError(null);
@@ -2204,6 +2222,31 @@ function SettingsSurface({
             ))}
           </select>
         </SettingRow>
+        <SettingRow body={copy.tabTitleTemplateBody} label={copy.tabTitleTemplate}>
+          <input
+            aria-label={copy.tabTitleTemplate}
+            className="setting-text-input"
+            disabled={busy}
+            maxLength={120}
+            onBlur={() => {
+              const trimmed = tabTitleTemplate.trim().slice(0, 120).trim();
+              if (trimmed !== snapshot.state.tabTitleTemplate) {
+                void api!.setPreference("tabTitleTemplate", trimmed)
+                  .then(updateState)
+                  .catch((cause) => setError(messageOf(cause)));
+              }
+            }}
+            onChange={(event) => setTabTitleTemplate(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.currentTarget.blur();
+              }
+            }}
+            placeholder="{project}: {prompt}"
+            type="text"
+            value={tabTitleTemplate}
+          />
+        </SettingRow>
         <SettingRow
           body={snapshot.state.browserInteractionMode === "manual"
             ? copy.manualBiggerContextUnavailable
@@ -2491,6 +2534,31 @@ function SettingsSurface({
             <option value="repeat">{copy.manualAlertModeRepeat}</option>
             <option value="continuous">{copy.manualAlertModeContinuous}</option>
           </select>
+        </SettingRow>
+        <SettingRow body={copy.tabTitleTemplateBody} label={copy.tabTitleTemplate}>
+          <input
+            aria-label={copy.tabTitleTemplate}
+            className="setting-text-input"
+            disabled={busy}
+            maxLength={120}
+            onBlur={() => {
+              const trimmed = tabTitleTemplate.trim().slice(0, 120).trim();
+              if (trimmed !== snapshot.state.tabTitleTemplate) {
+                void api!.setPreference("tabTitleTemplate", trimmed)
+                  .then(updateState)
+                  .catch((cause) => setError(messageOf(cause)));
+              }
+            }}
+            onChange={(event) => setTabTitleTemplate(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.currentTarget.blur();
+              }
+            }}
+            placeholder="{project}: {prompt}"
+            type="text"
+            value={tabTitleTemplate}
+          />
         </SettingRow>
         {snapshot.state.manualAlertMode === "repeat" ? (
           <SettingRow body={copy.manualAlertRepeatIntervalBody} label={copy.manualAlertRepeatInterval}>

@@ -50,6 +50,8 @@ import {
 } from "./compaction-handoff";
 import {
   chatGptConversationKey,
+  chatGptThreadKey,
+  extractAutoTitleMeta,
   hasCompactionEpoch,
   retainedConversationResumeRequest,
 } from "./conversation-key";
@@ -634,17 +636,17 @@ export function createChatGptWebAdapter(
               : checkpointInput.parsed.context.messages.some(message => message.role === "assistant")
                 ? "retained"
                 : "initial";
-          const manualTurnNumber = checkpointInput.parsed.context.messages.filter(
-            message => message.role === "assistant",
-          ).length + 1;
+          const threadKey = chatGptThreadKey(checkpointInput.parsed, executionNamespace) ?? conversationKey;
+          const autoTitleMeta = extractAutoTitleMeta(checkpointInput.parsed, environment.cwd);
           await zeroRiskManualControl.start(retainedLauncherDescriptor, {
             ...owner,
             prompt: compiled.text,
             ...(resumeCompiled ? { resumePrompt: resumeCompiled.text } : {}),
             ...(conversationKey ? { conversationKey } : {}),
+            ...(threadKey ? { threadKey } : {}),
+            ...(autoTitleMeta ? { autoTitleMeta } : {}),
             ...(parsed._compactionRequest ? { compaction: true as const } : {}),
             turnKind: manualTurnKind,
-            turnNumber: manualTurnNumber,
           }, {
             abortSignal: browserAbort.signal,
           });

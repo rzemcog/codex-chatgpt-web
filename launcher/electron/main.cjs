@@ -1266,6 +1266,15 @@ function registerIpc({ logger, stateStore }) {
       browserHost?.refreshUnfinalizedDetection?.();
       return state;
     }
+    if (key === "tabTitleTemplate") {
+      if (typeof value !== "string") {
+        throw new Error("Tab title template must be a string");
+      }
+      const sanitized = value.trim().slice(0, 120).trim();
+      const next = stateStore.update({ tabTitleTemplate: sanitized });
+      send("launcher:state-changed", next);
+      return next;
+    }
     throw new Error("Unknown preference");
   });
   handle("launcher:set-manual-alert-settings", (_event, patch) => {
@@ -1530,6 +1539,7 @@ async function start() {
     getFocusWindowOnManualTurn: () => stateStore.read().focusWindowOnManualTurn,
     getMaxBrowserTabs: () => stateStore.read().maxBrowserTabs,
     getCustomTabTitles: () => stateStore.read().customTabTitles,
+    getTabTitleTemplate: () => stateStore.read().tabTitleTemplate,
     setCustomTabTitles: (customTabTitles) => {
       const state = stateStore.update({ customTabTitles });
       send("launcher:state-changed", state);
