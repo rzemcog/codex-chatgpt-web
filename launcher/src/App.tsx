@@ -696,7 +696,7 @@ function LauncherShell({
           <div className="tool-approval-notice" key={tab.id} role="status">
             <Icon name="alert" />
             <div>
-              <strong>{copy.toolApprovalNeeded} В· {browserTabTitleFromTitle(tab.title, copy)}</strong>
+              <strong>{copy.toolApprovalNeeded} · {browserTabTitleFromTitle(tab.title, copy)}</strong>
               <p>{copy.toolApprovalPendingBody}</p>
             </div>
             <SecondaryButton onClick={() => {
@@ -718,6 +718,7 @@ function LauncherShell({
           >
             {surface === "browser" ? (
               <BrowserSurface
+                autoCopyManualPrompt={snapshot.state.autoCopyManualPrompt}
                 browser={browser}
                 browserSlotRef={browserSlotRef}
                 copy={copy}
@@ -883,6 +884,7 @@ function SidebarItem({
 }
 
 function BrowserSurface({
+  autoCopyManualPrompt = true,
   browser,
   browserSlotRef,
   copy,
@@ -891,6 +893,7 @@ function BrowserSurface({
   platform,
   setError,
 }: {
+  autoCopyManualPrompt?: boolean;
   browser: BrowserState | null;
   browserSlotRef: (node: HTMLDivElement | null) => void;
   copy: Copy;
@@ -1042,7 +1045,7 @@ function BrowserSurface({
         {(browser?.tabs ?? []).map((tab) => {
           const displayTitle = tab.customTitle ?? browserTabTitleFromTitle(tab.title, copy);
           const turnLabel = tab.turnNumber ? copy.tabTurn.replace("{n}", String(tab.turnNumber)) : null;
-          const tabTooltip = [displayTitle, turnLabel, tab.traceId].filter(Boolean).join(" В· ");
+          const tabTooltip = [displayTitle, turnLabel, tab.traceId].filter(Boolean).join(" · ");
           const editing = editingTabId === tab.id;
           return (
             <div
@@ -1176,6 +1179,7 @@ function BrowserSurface({
         && (["awaiting-user", "sent"].includes(selectedManualTab.manualState ?? "")
           || (selectedManualTab.manualState === "running" && selectedManualTab.unfinalizedSuspected)) ? (
         <ManualTurnGuide
+          autoCopyManualPrompt={autoCopyManualPrompt}
           copy={copy}
           onCancel={() => void closeTab(selectedManualTab.id)}
           onCopy={() => void copyManualPrompt(selectedManualTab.id)}
@@ -1221,6 +1225,7 @@ function BrowserSurface({
 }
 
 function ManualTurnGuide({
+  autoCopyManualPrompt = true,
   copy,
   onCancel,
   onCopy,
@@ -1228,6 +1233,7 @@ function ManualTurnGuide({
   onSent,
   tab,
 }: {
+  autoCopyManualPrompt?: boolean;
   copy: Copy;
   onCancel: () => void;
   onCopy: () => void;
@@ -1275,14 +1281,14 @@ function ManualTurnGuide({
     <div className={`manual-turn-guide${waiting ? " is-waiting" : ""}`}>
       <div>
         <strong>{waiting ? copy.manualPromptTitle : copy.manualPromptWaiting}</strong>
-        {waiting ? <p>{copy.manualPromptInstruction}</p> : null}
+        {waiting ? <p>{autoCopyManualPrompt ? copy.manualPromptInstruction : copy.manualPromptInstructionManualCopy}</p> : null}
       </div>
       {(tab.turnNumber || status) ? (
         <span className="manual-turn-status">
           {[
             tab.turnNumber ? copy.tabTurn.replace("{n}", String(tab.turnNumber)) : "",
             status,
-          ].filter(Boolean).join(" В· ")}
+          ].filter(Boolean).join(" · ")}
         </span>
       ) : null}
       <div className="manual-turn-actions">
@@ -1626,7 +1632,7 @@ function McpSurface({
                       autoCapitalize="none"
                       autoCorrect="off"
                       onChange={(event) => setTunnelId(event.target.value)}
-                      placeholder="tunnel_вЂ¦"
+                      placeholder="tunnel_…"
                       spellCheck={false}
                       value={tunnelId}
                     />
@@ -1636,7 +1642,7 @@ function McpSurface({
                       autoCapitalize="none"
                       autoCorrect="off"
                       onChange={(event) => setRuntimeKey(event.target.value)}
-                      placeholder="sk-вЂ¦"
+                      placeholder="sk-…"
                       spellCheck={false}
                       type="password"
                       value={runtimeKey}
@@ -2475,8 +2481,8 @@ function SettingsSurface({
         <span>
           <strong>{copy.product}</strong>
           <small>
-            {devProfile ? `${copy.devBadge} В· ${snapshot.profilePaths.coreHome} В· ` : ""}
-            {platformLabel(snapshot.platform)} В· v{snapshot.version}
+            {devProfile ? `${copy.devBadge} · ${snapshot.profilePaths.coreHome} · ` : ""}
+            {platformLabel(snapshot.platform)} · v{snapshot.version}
           </small>
         </span>
       </div>
@@ -2593,7 +2599,16 @@ function PromptProfilesSection({
       <SectionHeading label={copy.promptProfiles} spaced />
       <p className="prompt-profiles-intro">{copy.promptProfilesBody}</p>
       <p className="prompt-profiles-file-note">
-        {copy.promptProfilesFileNote.replace("{path}", () => resolvedPath)}
+        {(() => {
+          const [before, after] = copy.promptProfilesFileNote.split("{path}");
+          return after === undefined ? copy.promptProfilesFileNote : (
+            <>
+              {before}
+              <code>{resolvedPath}</code>
+              {after}
+            </>
+          );
+        })()}
       </p>
       <div className="settings-list">
         <SettingRow body="" label={copy.defaultPromptProfile}>
@@ -2624,8 +2639,8 @@ function PromptProfilesSection({
               <strong>{profile.name}</strong>
               <small>
                 <code>{profile.id}</code>
-                {profile.builtIn ? ` В· ${copy.promptProfileBuiltInBadge}` : ""}
-                {profile.exposeAsModel ? ` В· ${copy.promptProfileModelRoutePrefix} chatgpt-web/zero-risk/${profile.id}` : ""}
+                {profile.builtIn ? ` · ${copy.promptProfileBuiltInBadge}` : ""}
+                {profile.exposeAsModel ? ` · ${copy.promptProfileModelRoutePrefix} chatgpt-web/zero-risk/${profile.id}` : ""}
               </small>
             </div>
             {!profile.builtIn ? (
@@ -3662,7 +3677,7 @@ function FatalMessage({ message }: { message: string }) {
 function browserTabTitleFromTitle(value: string | undefined, copy: Copy): string {
   const title = value?.trim();
   if (!title || title === "about:blank" || title.includes("codex-web-gpt-browser-host")) return copy.newChat;
-  return title.replace(/\s*[|вЂ“-]\s*ChatGPT\s*$/i, "") || copy.newChat;
+  return title.replace(/\s*[|–-]\s*ChatGPT\s*$/i, "") || copy.newChat;
 }
 
 function browserTabTone(status: BrowserState["tabs"][number]["status"]): "idle" | "ready" | "busy" | "error" {
@@ -3691,7 +3706,7 @@ function platformLabel(value: string): string {
 }
 
 function humanEvent(value: string): string {
-  return value.split(".").map((part) => part.replaceAll("_", " ")).join(" В· ");
+  return value.split(".").map((part) => part.replaceAll("_", " ")).join(" · ");
 }
 
 function logDetail(detail: Record<string, unknown>): string {
@@ -3700,7 +3715,7 @@ function logDetail(detail: Record<string, unknown>): string {
   return entries
     .slice(0, 3)
     .map(([key, value]) => `${key}: ${typeof value === "string" ? value : JSON.stringify(value)}`)
-    .join(" В· ");
+    .join(" · ");
 }
 
 function formatTime(value: string, language: Language): string {

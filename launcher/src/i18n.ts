@@ -209,6 +209,7 @@ const en = {
   manualBiggerContextUnavailable: "Zero Risk already uses a fixed 3× compaction interval. Its prompts remain single-part and manual.",
   manualPromptTitle: "Send this turn in ChatGPT",
   manualPromptInstruction: "The prompt is already in your clipboard. Paste it into the open ChatGPT tab, choose the model and effort you want, select the Codex Zero Risk connector, send it, then confirm below.",
+  manualPromptInstructionManualCopy: "Click Copy prompt, paste it into the open ChatGPT tab, choose the model and effort you want, select the Codex Zero Risk connector, send it, then confirm below.",
   manualPromptCopy: "Copy prompt",
   manualPromptCancel: "Cancel turn",
   manualPromptSent: "Sent",
@@ -545,6 +546,7 @@ const zh: Record<keyof typeof en, string> = {
   manualBiggerContextUnavailable: "零风险模式已固定使用 3 倍压缩间隔，提示仍保持单段并由用户手动发送。",
   manualPromptTitle: "在 ChatGPT 中发送此回合",
   manualPromptInstruction: "提示已复制到剪贴板。请将其粘贴到打开的 ChatGPT 标签页，选择所需模型和 effort，再选择 Codex Zero Risk 连接器，发送后在下方确认。",
+  manualPromptInstructionManualCopy: "点击“复制提示”，将其粘贴到打开的 ChatGPT 标签页，选择所需模型和 effort，再选择 Codex Zero Risk 连接器，发送后在下方确认。",
   manualPromptCopy: "复制提示",
   manualPromptCancel: "取消任务",
   manualPromptSent: "已发送",
@@ -881,6 +883,7 @@ const ja: Record<keyof typeof en, string> = {
   manualBiggerContextUnavailable: "ゼロリスクでは固定の 3 倍コンパクション間隔を使用します。プロンプトは 1 パートのまま手動で送信します。",
   manualPromptTitle: "このターンを ChatGPT で送信",
   manualPromptInstruction: "プロンプトはクリップボードにコピー済みです。開いている ChatGPT タブに貼り付け、モデルと effort、Codex Zero Risk コネクタを選んで送信し、下で確認してください。",
+  manualPromptInstructionManualCopy: "「プロンプトをコピー」をクリックし、開いている ChatGPT タブに貼り付け、モデルと effort、Codex Zero Risk コネクタを選んで送信し、下で確認してください。",
   manualPromptCopy: "プロンプトをコピー",
   manualPromptCancel: "ターンをキャンセル",
   manualPromptSent: "送信済み",
@@ -1217,6 +1220,7 @@ const ko: Record<keyof typeof en, string> = {
   manualBiggerContextUnavailable: "Zero Risk는 이미 고정된 3배 컴팩션 간격을 사용합니다. 프롬프트는 하나의 메시지로 유지되며 직접 전송합니다.",
   manualPromptTitle: "이 턴을 ChatGPT에서 전송",
   manualPromptInstruction: "프롬프트가 이미 클립보드에 복사되어 있습니다. 열려 있는 ChatGPT 탭에 붙여넣고 원하는 모델과 effort를 선택한 다음 Codex Zero Risk 커넥터를 선택하여 전송하고 아래에서 확인하세요.",
+  manualPromptInstructionManualCopy: "프롬프트 복사를 클릭해 열려 있는 ChatGPT 탭에 붙여넣고 원하는 모델과 effort를 선택한 다음 Codex Zero Risk 커넥터를 선택하여 전송하고 아래에서 확인하세요.",
   manualPromptCopy: "프롬프트 복사",
   manualPromptCancel: "턴 취소",
   manualPromptSent: "전송됨",
@@ -1553,6 +1557,7 @@ const zhTW: Record<keyof typeof en, string> = {
   manualBiggerContextUnavailable: "零風險模式已固定使用 3 倍壓縮間隔，提示仍保持單段並由使用者手動傳送。",
   manualPromptTitle: "在 ChatGPT 中傳送此回合",
   manualPromptInstruction: "提示已複製到剪貼簿。請將其貼到開啟的 ChatGPT 分頁，選擇所需模型與 effort，再選擇 Codex Zero Risk 連接器，傳送後在下方確認。",
+  manualPromptInstructionManualCopy: "點擊「複製提示」，將其貼到開啟的 ChatGPT 分頁，選擇所需模型與 effort，再選擇 Codex Zero Risk 連接器，傳送後在下方確認。",
   manualPromptCopy: "複製提示",
   manualPromptCancel: "取消任務",
   manualPromptSent: "已傳送",
@@ -1686,7 +1691,7 @@ export function copyFor(language: Language, names?: { automatic: string; manual:
   const copy = baseCopyFor(language);
   if (!names) return copy;
   const localized = { ...copy };
-  for (const key of ["manualMcpStepThreeBody", "manualConnectorNotice", "manualPromptInstruction", "manualPromptWaiting"] as const) {
+  for (const key of ["manualMcpStepThreeBody", "manualConnectorNotice", "manualPromptInstruction", "manualPromptInstructionManualCopy", "manualPromptWaiting"] as const) {
     localized[key] = copy[key].replaceAll("Codex Zero Risk", () => names.manual);
   }
   localized.connectorMigrationNotice = copy.connectorMigrationNotice.replaceAll("Codex Native2", () => names.automatic);

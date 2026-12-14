@@ -14,8 +14,18 @@ body,
 
 body,
 button,
-input {
+input,
+select {
   font-family: var(--font-ui);
+}
+
+select {
+  color-scheme: dark;
+}
+
+select option {
+  background-color: var(--color-background-elevated);
+  color: var(--color-text-primary);
 }
 
 body {
@@ -706,9 +716,13 @@ code {
   padding: 0 8px;
   border: 1px solid var(--color-border-primary);
   border-radius: var(--radius-sm);
-  background: var(--color-background-control);
+  background: var(--color-background-elevated);
   color: var(--color-text-primary);
   font-size: var(--text-sm);
+}
+
+.alert-select {
+  color-scheme: dark;
 }
 
 .alert-number-input {
@@ -2093,7 +2107,7 @@ code {
   padding: 0 8px 0 10px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
-  background: var(--color-background-control);
+  background: var(--color-background-elevated);
   color: var(--color-text-secondary);
   font-size: var(--text-sm);
   transition:
@@ -2958,8 +2972,9 @@ code {
   padding: 0 10px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
-  background: var(--color-background-control);
+  background: var(--color-background-elevated);
   color: var(--color-text-primary);
+  color-scheme: dark;
   font-size: var(--text-sm);
 }
 .prompt-profile-list {
@@ -3020,6 +3035,10 @@ code {
   color: var(--color-text-primary);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
+}
+.prompt-profile-field select {
+  background: var(--color-background-elevated);
+  color-scheme: dark;
 }
 .prompt-profile-field textarea {
   resize: vertical;

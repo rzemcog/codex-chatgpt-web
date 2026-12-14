@@ -1342,7 +1342,7 @@ async function start() {
     });
   });
   const startHidden = process.argv.includes("--hidden") && stateStore.read().onboardingComplete;
-  nativeTheme.themeSource = "system";
+  nativeTheme.themeSource = "dark";
   mainWindow = createWindow({
     logger,
     stateStore,
