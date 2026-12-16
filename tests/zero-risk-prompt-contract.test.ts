@@ -39,8 +39,7 @@ test("Zero Risk prompt carries only a neutral request id while MCP metadata owns
   expect(compiled.text).not.toContain("Before reasoning");
   expect(compiled.text).not.toContain("ordinary assistant text");
   expect(compiled.text).not.toContain("exactly once");
-  expect(compiled.text).not.toContain("codex_turn_start");
-  expect(compiled.text).not.toContain("codex_turn_complete");
+  expect(compiled.text).toContain("Begin with codex_turn_start using the request_id above, and always deliver your final answer via codex_turn_complete — replying only in chat does not finish the turn.");
   expect(compiled.text).not.toContain("ChatGPT Web Medium with no local Codex bridge");
 });
 
@@ -61,10 +60,8 @@ test("Zero Risk compaction prompt stays task-focused while MCP metadata owns com
     manualControl: true,
   });
   expect(compiled.text).toContain("This is a Codex history-compaction checkpoint");
-  expect(compiled.text).toContain("Do not call work tools or ChatGPT-native tools");
-  expect(compiled.text).toContain("Produce the requested checkpoint summary now");
-  expect(compiled.text).not.toContain("codex_turn_start");
-  expect(compiled.text).not.toContain("codex_turn_complete");
+  expect(compiled.text).toContain("Do not call local work tools or ChatGPT-native tools; use only the selected Zero Risk plugin's codex_turn_start and codex_turn_complete with the request_id below.");
+  expect(compiled.text).toContain("Call codex_turn_start with the request_id above, then deliver the checkpoint summary via codex_turn_complete. Writing the summary only in chat does NOT finish compaction.");
 });
 
 test("Zero Risk prompt fails closed without Full harness or an exact manual binding", () => {

@@ -277,6 +277,7 @@ export interface LauncherApi {
   cancelQueuedManualTurn(traceId: string): Promise<BrowserState>;
   skipManualTabCooldown(): Promise<BrowserState>;
   copyManualPrompt(tabId: string): Promise<BrowserState>;
+  copyManualFinalizeNudge(tabId: string): Promise<BrowserState>;
   confirmManualSent(tabId: string): Promise<BrowserState>;
   muteManualAlert(tabId?: string): Promise<BrowserState>;
   dismissUnfinalizedWarning(tabId: string): Promise<BrowserState>;

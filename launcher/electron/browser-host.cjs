@@ -301,6 +301,18 @@ function manualPromptDigest(prompt) {
   return createHash("sha256").update(prompt, "utf8").digest("hex");
 }
 
+function extractZeroRiskRequestId(prompt) {
+  if (typeof prompt !== "string" || !prompt) return null;
+  const match = prompt.match(/<codex_zero_risk_request_json>\s*([\s\S]*?)\s*<\/codex_zero_risk_request_json>/);
+  if (!match) return null;
+  try {
+    const parsed = JSON.parse(match[1]);
+    return typeof parsed?.request_id === "string" && parsed.request_id.trim() ? parsed.request_id.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 function browserInteractionModeFor(host) {
   const mode = host.interactionModeOverride ?? host.getBrowserInteractionMode?.() ?? "automatic";
   if (mode !== "automatic" && mode !== "manual") {
@@ -926,6 +938,7 @@ class BrowserHost {
       manualTerminalResolutionSuppressed: false,
       prompt,
       promptDigest: manualPromptDigest(prompt),
+      manualRequestId: extractZeroRiskRequestId(prompt),
       manualConversationReused: false,
       sentAt: null,
       bootstrapReady: false,
@@ -3275,6 +3288,7 @@ class BrowserHost {
         : null;
       tab.prompt = resumePrompt;
       tab.promptDigest = manualPromptDigest(resumePrompt);
+      tab.manualRequestId = extractZeroRiskRequestId(resumePrompt);
       tab.manualConversationReused = true;
       tab.sentAt = null;
       tab.manualTerminalResolutionSuppressed = false;
@@ -3443,6 +3457,33 @@ class BrowserHost {
     return this.snapshot();
   }
 
+  copyManualFinalizeNudge(tabId) {
+    const tab = this.turnTabs.get(tabId);
+    if (!tab
+      || tab.interactionMode !== "manual"
+      || tab.status !== "running"
+      || !["sent", "running"].includes(tab.manualState)) {
+      throw new Error("Finalize nudge is only available while waiting for Zero Risk turn completion");
+    }
+    const requestId = typeof tab.manualRequestId === "string" && tab.manualRequestId.trim()
+      ? tab.manualRequestId.trim()
+      : null;
+    const requestTarget = requestId
+      ? `request_id "${requestId}"`
+      : "the request_id from the prompt above";
+    const nudge = tab.manualCompaction === true
+      ? `Finish this compaction turn now: call codex_turn_start (if not already connected) and then call codex_turn_complete with ${requestTarget} and the checkpoint summary. Writing only in chat does not complete the turn.`
+      : `Finish this turn now: call codex_turn_start (if not already connected) and then call codex_turn_complete with ${requestTarget} and your final answer. Writing only in chat does not complete the turn.`;
+    this.writeManualPrompt(nudge);
+    this.logger.info("browser.manual_finalize_nudge_copied", {
+      tabId: tab.id,
+      traceId: tab.traceId,
+      compaction: tab.manualCompaction === true,
+      hasRequestId: Boolean(requestId),
+    });
+    return this.snapshot();
+  }
+
   muteManualAlert(tabId = null) {
     const clearTab = (tab) => {
       if (!tab || tab.interactionMode !== "manual") return;
@@ -3569,6 +3610,7 @@ class BrowserHost {
       this.clearUnfinalizedDetection(tab);
       tab.prompt = null;
       tab.promptDigest = null;
+      tab.manualRequestId = null;
       tab.manualState = "completed";
       tab.status = "ready";
       tab.message = "Task completed";
@@ -3589,6 +3631,7 @@ class BrowserHost {
       this.clearUnfinalizedDetection(tab);
       tab.prompt = null;
       tab.promptDigest = null;
+      tab.manualRequestId = null;
       tab.manualState = "completed";
       tab.manualTerminalResolutionSuppressed = true;
       this.rememberManualCompletion(traceId, helperPid);
@@ -4470,6 +4513,7 @@ class BrowserHost {
         if (tab.manualDeadlineTimer) clearTimeout(tab.manualDeadlineTimer);
         tab.prompt = null;
         tab.promptDigest = null;
+        tab.manualRequestId = null;
         for (const resolve of tab.manualWaiters || []) resolve({ status: "cancelled" });
         tab.manualWaiters?.clear();
         for (const resolve of tab.manualTerminalWaiters || []) resolve({ status: "cancelled" });
@@ -4489,6 +4533,7 @@ module.exports = {
   BrowserHost,
   BrowserTurnCancelledError,
   CHATGPT_VIEWPORT_CSS,
+  extractZeroRiskRequestId,
   formatAutoTabTitle,
   IDLE_BROWSER_URL,
   isChatGptCloudflareChallengeResponse,

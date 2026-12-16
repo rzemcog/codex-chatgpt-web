@@ -15,6 +15,7 @@ const {
 const {
   allowedAuthUrl,
   BrowserHost,
+  extractZeroRiskRequestId,
   IDLE_BROWSER_URL,
   isChatGptCloudflareChallengeResponse,
   isNewChatUrl,
@@ -5614,5 +5615,55 @@ test("manualTabOpenCooldownSec queues consecutive new tabs, exposes queuedManual
 
   // Clean up timers.
   fixture.clearManualTabCooldown();
+});
+
+test("extractZeroRiskRequestId extracts request_id from prompt JSON tag and returns null when absent", () => {
+  assert.equal(
+    extractZeroRiskRequestId('prefix\n<codex_zero_risk_request_json>\n{"request_id":"req_abc123"}\n</codex_zero_risk_request_json>\nsuffix'),
+    "req_abc123",
+  );
+  assert.equal(extractZeroRiskRequestId("plain prompt without request json"), null);
+  assert.equal(extractZeroRiskRequestId("<codex_zero_risk_request_json>{bad json}</codex_zero_risk_request_json>"), null);
+  assert.equal(extractZeroRiskRequestId(null), null);
+});
+
+test("copyManualFinalizeNudge writes turn-specific nudge to clipboard and requires sent or running state", () => {
+  const copied = [];
+  const logs = [];
+  const tab = {
+    id: "tab-nudge",
+    traceId: "trace-nudge",
+    interactionMode: "manual",
+    status: "running",
+    manualState: "awaiting-user",
+    manualCompaction: false,
+    manualRequestId: "req_normal_1",
+  };
+  const fixture = Object.create(BrowserHost.prototype);
+  fixture.turnTabs = new Map([[tab.id, tab]]);
+  fixture.clipboard = { writeText(text) { copied.push(text); } };
+  fixture.logger = { info(event, meta) { logs.push({ event, meta }); } };
+  fixture.snapshot = () => ({ tabs: [] });
+
+  assert.throws(() => fixture.copyManualFinalizeNudge(tab.id), /waiting for Zero Risk turn completion/);
+
+  tab.manualState = "sent";
+  fixture.copyManualFinalizeNudge(tab.id);
+  assert.match(copied[0], /Finish this turn now: call codex_turn_start .* codex_turn_complete with request_id "req_normal_1" and your final answer/);
+  assert.deepEqual(logs[0], {
+    event: "browser.manual_finalize_nudge_copied",
+    meta: { tabId: tab.id, traceId: tab.traceId, compaction: false, hasRequestId: true },
+  });
+
+  tab.manualState = "running";
+  tab.manualCompaction = true;
+  tab.manualRequestId = "req_compact_2";
+  fixture.copyManualFinalizeNudge(tab.id);
+  assert.match(copied[1], /Finish this compaction turn now: call codex_turn_start .* codex_turn_complete with request_id "req_compact_2" and the checkpoint summary/);
+
+  tab.manualCompaction = false;
+  tab.manualRequestId = null;
+  fixture.copyManualFinalizeNudge(tab.id);
+  assert.match(copied[2], /with the request_id from the prompt above and your final answer/);
 });
 

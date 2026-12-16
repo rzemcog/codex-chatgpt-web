@@ -31,6 +31,7 @@ contextBridge.exposeInMainWorld("codexWebLauncher", {
   cancelQueuedManualTurn: (traceId) => ipcRenderer.invoke("launcher:manual-queue-cancel", traceId),
   skipManualTabCooldown: () => ipcRenderer.invoke("launcher:manual-cooldown-skip"),
   copyManualPrompt: (tabId) => ipcRenderer.invoke("launcher:manual-prompt-copy", tabId),
+  copyManualFinalizeNudge: (tabId) => ipcRenderer.invoke("launcher:manual-copy-finalize-nudge", tabId),
   confirmManualSent: (tabId) => ipcRenderer.invoke("launcher:manual-prompt-sent", tabId),
   muteManualAlert: (tabId) => ipcRenderer.invoke("launcher:manual-alert-mute", tabId),
   dismissUnfinalizedWarning: (tabId) => ipcRenderer.invoke("launcher:manual-unfinalized-dismiss", tabId),

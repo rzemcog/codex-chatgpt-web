@@ -1071,3 +1071,63 @@ test("BrowserSurface renders Windows right padding, horizontal scroll + all-tabs
   assert.ok(!nodes.some(node => node.props.className === "all-tabs-trigger"));
   assert.ok(nodes.some(node => node.props.className === "browser-queue-badge"));
 });
+
+test("ManualTurnGuide exposes Copy finalize nudge in sent and running states across all locales", async () => {
+  assert.match(electronMain, /handle\("launcher:manual-copy-finalize-nudge",\s*\(_event,\s*tabId\)\s*=>\s*browserHost\.copyManualFinalizeNudge\(tabId\)\)/);
+  assert.match(preloadSource, /copyManualFinalizeNudge:\s*\(tabId\)\s*=>\s*ipcRenderer\.invoke\("launcher:manual-copy-finalize-nudge",\s*tabId\)/);
+
+  const ts = require("typescript");
+  const vm = require("node:vm");
+  const transpile = (source, fileName) => ts.transpileModule(source, { fileName, compilerOptions: {
+    target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: "element",
+  } }).outputText;
+  const translated = { exports: {} };
+  vm.runInNewContext(transpile(fs.readFileSync(path.join(launcherRoot, "src", "i18n.ts"), "utf8"), "i18n.ts"), translated);
+  for (const language of Object.keys(require("../electron/languages.json"))) {
+    const localized = translated.exports.copyFor(language);
+    assert.ok(localized.manualFinalizeNudgeCopy.length > 0);
+    assert.ok(localized.manualFinalizeNudgeCopied.length > 0);
+  }
+
+  let state = [], cursor = 0, nudgeCalls = 0;
+  const sandbox = {
+    element: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useState: value => { const index = cursor++; if (!(index in state)) state[index] = value;
+      return [state[index], next => { state[index] = next; }]; },
+    useEffect() {},
+    window: { setInterval: () => 1, clearInterval() {}, setTimeout: () => 1, clearTimeout() {} },
+  };
+  for (const name of ["PrimaryButton", "SecondaryButton"]) sandbox[name] = name;
+  const guideCode = appSource.slice(appSource.indexOf("function ManualTurnGuide("), appSource.indexOf("function SetupSurface("));
+  vm.runInNewContext(transpile(guideCode, "guide.tsx") + "\nrender = ManualTurnGuide;", sandbox);
+  const copy = translated.exports.copyFor("en");
+  const visit = tree => Array.isArray(tree) ? tree.flatMap(visit) : tree && typeof tree === "object"
+    ? [tree, ...visit(tree.children ?? [])] : [];
+  const renderGuide = (tab) => {
+    cursor = 0;
+    return visit(sandbox.render({
+      copy,
+      onCancel() {},
+      onCopy() {},
+      onCopyFinalizeNudge: async () => { nudgeCalls += 1; return true; },
+      onDismissUnfinalized() {},
+      onMuteAlert() {},
+      onSent() {},
+      tab,
+    }));
+  };
+
+  const awaitingNodes = renderGuide({ id: "t1", manualState: "awaiting-user", canCopyPrompt: true, canConfirmSent: true });
+  assert.equal(awaitingNodes.some(n => n.children?.includes(copy.manualFinalizeNudgeCopy)), false);
+
+  state = [];
+  const sentNodes = renderGuide({ id: "t1", manualState: "sent", canCopyPrompt: true, canConfirmSent: false });
+  const sentNudgeBtn = sentNodes.find(n => n.type === "SecondaryButton" && n.children?.includes(copy.manualFinalizeNudgeCopy));
+  assert.ok(sentNudgeBtn);
+  await sentNudgeBtn.props.onClick();
+  assert.equal(nudgeCalls, 1);
+
+  state = [];
+  const unfinalizedNodes = renderGuide({ id: "t1", manualState: "running", unfinalizedSuspected: true });
+  assert.ok(unfinalizedNodes.some(n => n.type === "SecondaryButton" && n.children?.includes(copy.manualFinalizeNudgeCopy)));
+});

@@ -827,6 +827,7 @@ function registerIpc({ logger, stateStore }) {
   handle("launcher:manual-queue-cancel", (_event, traceId) => browserHost.cancelQueuedManualTurn(traceId));
   handle("launcher:manual-cooldown-skip", () => browserHost.skipManualTabCooldown());
   handle("launcher:manual-prompt-copy", (_event, tabId) => browserHost.copyManualPrompt(tabId));
+  handle("launcher:manual-copy-finalize-nudge", (_event, tabId) => browserHost.copyManualFinalizeNudge(tabId));
   handle("launcher:manual-prompt-sent", (_event, tabId) => browserHost.confirmManualSent(tabId));
   handle("launcher:manual-alert-mute", (_event, tabId) => browserHost.muteManualAlert(tabId ?? null));
   handle("launcher:manual-unfinalized-dismiss", (_event, tabId) => browserHost.dismissUnfinalizedWarning(tabId));

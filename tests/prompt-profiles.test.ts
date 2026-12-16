@@ -124,6 +124,8 @@ describe("prompt profiles", () => {
     expect(compactFull.text.length).toBeLessThan(standardFull.text.length);
     expect(compactFull.text).toContain(`"request_id":"${requestId}"`);
     expect(compactFull.text).toContain('Selected local Codex plugin: "Codex Zero Risk".');
+    expect(compactFull.text).toContain("codex_turn_start");
+    expect(compactFull.text).toContain("codex_turn_complete");
 
     const compactResume = compileChatGptWebPrompt(makeRequest(), capabilities, requestId, {
       manualControl: true,
@@ -134,6 +136,8 @@ describe("prompt profiles", () => {
     expect(compactResume.text).toContain("<codex_zero_risk_request_json>");
     expect(compactResume.text).toContain("<codex_context_json>");
     expect(compactResume.text).toContain("<codex_transport_resume>");
+    expect(compactResume.text).toContain("codex_turn_start");
+    expect(compactResume.text).toContain("codex_turn_complete");
     expect(compactResume.text).not.toContain("Act as the model backend");
     expect(compactResume.text).not.toContain("Return only the answer");
 
@@ -144,6 +148,8 @@ describe("prompt profiles", () => {
     expect(compactCompaction.text).not.toContain("Codex Zero Risk");
     expect(compactCompaction.text).not.toContain("widget");
     expect(compactCompaction.text).toContain("history-compaction checkpoint");
+    expect(compactCompaction.text).toContain("codex_turn_start");
+    expect(compactCompaction.text).toContain("codex_turn_complete");
   });
 
   test("applies custom profile string overrides and compactPrompt override", () => {

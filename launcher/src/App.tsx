@@ -1074,6 +1074,15 @@ function BrowserSurface({
       setError(messageOf(cause));
     }
   };
+  const copyManualFinalizeNudge = async (tabId: string) => {
+    try {
+      await api!.copyManualFinalizeNudge(tabId);
+      return true;
+    } catch (cause) {
+      setError(messageOf(cause));
+      return false;
+    }
+  };
   const confirmManualSent = async (tabId: string) => {
     try {
       await api!.confirmManualSent(tabId);
@@ -1307,13 +1316,13 @@ function BrowserSurface({
         </div>
       ) : null}
       {selectedManualTab
-        && (["awaiting-user", "sent"].includes(selectedManualTab.manualState ?? "")
-          || (selectedManualTab.manualState === "running" && selectedManualTab.unfinalizedSuspected)) ? (
+        && ["awaiting-user", "sent", "running"].includes(selectedManualTab.manualState ?? "") ? (
         <ManualTurnGuide
           autoCopyManualPrompt={autoCopyManualPrompt}
           copy={copy}
           onCancel={() => void closeTab(selectedManualTab.id)}
           onCopy={() => void copyManualPrompt(selectedManualTab.id)}
+          onCopyFinalizeNudge={() => copyManualFinalizeNudge(selectedManualTab.id)}
           onDismissUnfinalized={() => void dismissUnfinalizedWarning(selectedManualTab.id)}
           onMuteAlert={() => void muteManualAlert(selectedManualTab.id)}
           onSent={() => void confirmManualSent(selectedManualTab.id)}
@@ -1361,6 +1370,7 @@ function ManualTurnGuide({
   copy,
   onCancel,
   onCopy,
+  onCopyFinalizeNudge,
   onDismissUnfinalized,
   onMuteAlert,
   onSent,
@@ -1370,18 +1380,34 @@ function ManualTurnGuide({
   copy: Copy;
   onCancel: () => void;
   onCopy: () => void;
+  onCopyFinalizeNudge: () => Promise<boolean>;
   onDismissUnfinalized: () => void;
   onMuteAlert: () => void;
   onSent: () => void;
   tab: BrowserState["tabs"][number];
 }) {
   const [now, setNow] = useState(Date.now());
+  const [nudgeCopied, setNudgeCopied] = useState(false);
   useEffect(() => {
     if (tab.manualState !== "awaiting-user" || !tab.manualDeadlineAt) return;
     setNow(Date.now());
     const timer = window.setInterval(() => setNow(Date.now()), 250);
     return () => window.clearInterval(timer);
   }, [tab.manualDeadlineAt, tab.manualState]);
+  useEffect(() => {
+    if (!nudgeCopied) return;
+    const timer = window.setTimeout(() => setNudgeCopied(false), 2_000);
+    return () => window.clearTimeout(timer);
+  }, [nudgeCopied]);
+  useEffect(() => {
+    setNudgeCopied(false);
+  }, [tab.id, tab.manualState]);
+  const handleCopyFinalizeNudge = async () => {
+    if (await onCopyFinalizeNudge()) {
+      setNudgeCopied(true);
+    }
+  };
+  const canCopyFinalizeNudge = tab.manualState === "sent" || tab.manualState === "running";
   const hasAlert = tab.alertNeedsAttention === true
     || tab.alertConnectWarning === true
     || tab.unfinalizedSuspected === true;
@@ -1397,6 +1423,9 @@ function ManualTurnGuide({
         <div className="manual-turn-actions">
           <SecondaryButton onClick={onCancel}>{copy.manualPromptCancel}</SecondaryButton>
           {hasAlert ? <SecondaryButton onClick={onMuteAlert}>{copy.muteAlert}</SecondaryButton> : null}
+          <SecondaryButton onClick={() => void handleCopyFinalizeNudge()}>
+            {nudgeCopied ? copy.manualFinalizeNudgeCopied : copy.manualFinalizeNudgeCopy}
+          </SecondaryButton>
           <PrimaryButton onClick={onDismissUnfinalized}>{copy.dismiss}</PrimaryButton>
         </div>
       </div>
@@ -1432,6 +1461,11 @@ function ManualTurnGuide({
       <div className="manual-turn-actions">
         <SecondaryButton onClick={onCancel}>{copy.manualPromptCancel}</SecondaryButton>
         {hasAlert ? <SecondaryButton onClick={onMuteAlert}>{copy.muteAlert}</SecondaryButton> : null}
+        {canCopyFinalizeNudge ? (
+          <SecondaryButton onClick={() => void handleCopyFinalizeNudge()}>
+            {nudgeCopied ? copy.manualFinalizeNudgeCopied : copy.manualFinalizeNudgeCopy}
+          </SecondaryButton>
+        ) : null}
         <SecondaryButton disabled={!tab.canCopyPrompt} onClick={onCopy}>{copy.manualPromptCopy}</SecondaryButton>
         <PrimaryButton disabled={!tab.canConfirmSent} onClick={onSent}>{copy.manualPromptSent}</PrimaryButton>
       </div>

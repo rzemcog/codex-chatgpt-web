@@ -609,7 +609,8 @@ export function compileChatGptWebPrompt(
         ? manualControl
           ? [
             "This is a Codex history-compaction checkpoint, not a normal task turn.",
-            "Do not call work tools or ChatGPT-native tools. Summarize only the supplied task context according to the final compaction instruction.",
+            "Do not call local work tools or ChatGPT-native tools; use only the selected Zero Risk plugin's codex_turn_start and codex_turn_complete with the request_id below.",
+            "Summarize only the supplied task context according to the final compaction instruction.",
           ]
           : [
           "This is a Codex history-compaction checkpoint, not a normal task turn.",
@@ -692,7 +693,7 @@ export function compileChatGptWebPrompt(
     ? manualControl
       ? [
         "<codex_transport_resume>",
-        "The task context is complete. Produce the requested checkpoint summary now.",
+        "The task context is complete. Call codex_turn_start with the request_id above, then deliver the checkpoint summary via codex_turn_complete. Writing the summary only in chat does NOT finish compaction.",
         "</codex_transport_resume>",
       ]
       : [
@@ -703,7 +704,7 @@ export function compileChatGptWebPrompt(
     : manualControl
     ? [
       "<codex_transport_resume>",
-      "The task context is complete. Execute the latest active user request now.",
+      "The task context is complete. Begin with codex_turn_start using the request_id above, and always deliver your final answer via codex_turn_complete — replying only in chat does not finish the turn. Execute the latest active user request now.",
       "</codex_transport_resume>",
     ]
     : mode.localTools
@@ -755,7 +756,7 @@ export function compileChatGptWebPrompt(
       `${omittedMessages} earlier history items were omitted to fit this compaction request; the supplied history is incomplete.`,
       "Preserve still-relevant progress, constraints and pending work from any supplied cumulative checkpoint and the remaining evidence. Do not infer that omitted work was never done or invent missing details.",
       manualControl
-        ? "Produce the requested checkpoint summary now."
+        ? "Call codex_turn_start with the request_id above, then deliver the checkpoint summary via codex_turn_complete. Writing the summary only in chat does NOT finish compaction."
         : "Produce the requested checkpoint summary now without calling tools.",
       "</codex_transport_resume>",
     ] : transportResume;

@@ -647,3 +647,29 @@ test("extractAutoTitleMeta skips Codex AGENTS.md, INSTRUCTIONS, and environment 
     prompt: "Ship the release notes",
   });
 });
+
+test("Zero Risk normal, retained, and compaction prompts explicitly require codex_turn_start and codex_turn_complete", () => {
+  const { compileChatGptWebPrompt } = require("../src/adapters/chatgpt-web/prompt") as typeof import("../src/adapters/chatgpt-web/prompt");
+  const capabilities = { localToolsEnabled: true, solAvailable: false, extraHighAvailable: false, proAvailable: false };
+  const requestId = "request_abcdef1234567890abcdef1234567890";
+
+  const normal = compileChatGptWebPrompt(request("turn_zr_normal"), capabilities, requestId, {
+    manualControl: true,
+  });
+  expect(normal.text).toContain("Begin with codex_turn_start using the request_id above, and always deliver your final answer via codex_turn_complete");
+
+  const retained = compileChatGptWebPrompt(request("turn_zr_retained"), capabilities, requestId, {
+    manualControl: true,
+    isRetainedResume: true,
+  });
+  expect(retained.text).toContain("Begin with codex_turn_start using the request_id above, and always deliver your final answer via codex_turn_complete");
+
+  const compaction = compileChatGptWebPrompt(
+    { ...request("turn_zr_compaction"), _compactionRequest: true },
+    capabilities,
+    requestId,
+    { manualControl: true },
+  );
+  expect(compaction.text).toContain("Do not call local work tools or ChatGPT-native tools; use only the selected Zero Risk plugin's codex_turn_start and codex_turn_complete with the request_id below.");
+  expect(compaction.text).toContain("Call codex_turn_start with the request_id above, then deliver the checkpoint summary via codex_turn_complete. Writing the summary only in chat does NOT finish compaction.");
+});
