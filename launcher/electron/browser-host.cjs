@@ -2083,6 +2083,7 @@ class BrowserHost {
       }
       if (tab.interactionMode === "manual") {
         if (tab.status === "ready") {
+          if (tab.queuedTraceId) continue;
           if (now - (tab.lastHeartbeatAt ?? 0) < RETAINED_TURN_TAB_TTL_MS) continue;
           this.logger.info("browser.retained_tab_expired", { tabId: tab.id, traceId: tab.traceId });
           this.removeTurnTab(tab, false);
