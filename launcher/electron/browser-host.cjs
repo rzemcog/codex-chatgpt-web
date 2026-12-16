@@ -261,9 +261,13 @@ function isInitialChatGptConversationAssignment(previousUrl, nextUrl) {
   }
   if (prev.protocol !== "https:" || next.protocol !== "https:") return false;
   if (prev.origin !== CHATGPT_ORIGIN || next.origin !== prev.origin) return false;
-  if (prev.pathname !== "/" || !next.pathname.startsWith("/c/")) return false;
+  if (!next.pathname.startsWith("/c/")) return false;
   const [conversationSegment] = next.pathname.slice(3).split("/", 1);
-  return Boolean(conversationSegment);
+  if (!conversationSegment) return false;
+  if (prev.pathname === "/") return true;
+  // ChatGPT's SPA first assigns an optimistic `/c/local-chatgpt:...` URL on submit,
+  // then replaces it in-place with the server-assigned `/c/<uuid>` a few seconds later.
+  return /^\/c\/local-chatgpt(?:%3A|:)/i.test(prev.pathname);
 }
 
 function isChatGptBackendUrl(value) {
@@ -1207,6 +1211,7 @@ class BrowserHost {
       this.logger.info("browser.manual_conversation_invalidated", {
         tabId: tab.id,
         traceId: tab.traceId,
+        inPlace: Boolean(inPlace),
       });
     };
     contents.setWindowOpenHandler(({ url }) => {

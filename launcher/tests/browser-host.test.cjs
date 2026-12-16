@@ -4022,6 +4022,40 @@ test("initial in-place /c/ assignment after Sent preserves conversationKey and r
   }
 });
 
+test("initial two-step in-place /c/local-chatgpt -> /c/<uuid> promotion after Sent preserves conversationKey", () => {
+  const { fixture, clipboardWrites } = manualTurnFixture();
+  const key = "b".repeat(64);
+  const first = fixture.beginManualTurn("manual_initial", process.pid, "original context", key);
+  const tab = fixture.turnTabs.get(first.tabId);
+  tab.url = "https://chatgpt.com/?temporary-chat=true";
+  const contents = new EventEmitter();
+  contents.setWindowOpenHandler = () => {};
+  tab.view = { webContents: contents };
+  fixture.bindManualTurnContents(tab);
+  // Step 1: ChatGPT assigns optimistic local-chatgpt URL immediately on submit (before Sent).
+  const optimisticUrl = "https://chatgpt.com/c/local-chatgpt%3A1078a363-2425-457b-8727-ea6aa0000001";
+  contents.emit("did-start-navigation", {}, optimisticUrl, true, true);
+  contents.emit("did-navigate-in-page", {}, optimisticUrl, true);
+  assert.equal(tab.conversationKey, key);
+  // User clicks Sent.
+  fixture.confirmManualSent(tab.id);
+  // Step 2: ChatGPT promotes optimistic URL in-place to the server-assigned UUID.
+  const serverUrl = "https://chatgpt.com/c/6b2063d8-e86c-83eb-ae54-cd28aac291a0";
+  contents.emit("did-start-navigation", {}, serverUrl, true, true);
+  contents.emit("did-navigate-in-page", {}, serverUrl, true);
+  assert.equal(tab.conversationKey, key);
+  assert.equal(tab.url, serverUrl);
+  fixture.markManualTurnStarted("manual_initial", process.pid);
+  fixture.endManualTurn("manual_initial", process.pid, "completed", true);
+  assert.equal(fixture.turnTabs.has(tab.id), true);
+  assert.equal(tab.status, "ready");
+  const next = fixture.beginManualTurn("manual_next", process.pid, "full history", key, "delta only");
+  assert.equal(next.reused, true);
+  assert.equal(next.tabId, first.tabId);
+  assert.deepEqual(clipboardWrites, ["original context", "delta only"]);
+  fixture.cancelManualTurn("manual_next", process.pid);
+});
+
 test("full reload or non-initial in-place navigation after Sent still invalidates conversationKey", () => {
   for (const scenario of [
     { startUrl: "https://chatgpt.com/", nextUrl: "https://chatgpt.com/c/abc", inPlace: false },
