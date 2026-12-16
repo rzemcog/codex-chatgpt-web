@@ -5331,3 +5331,169 @@ test("custom tab title persists across compaction via threadKey and overrides au
   assert.equal(fixture.turnTabs.get(l2.tabId).label, "codex-web: Implement feature");
 });
 
+test("syncViewVisibility() preserves manualTurnQueue without rejecting queued turns", async () => {
+  let rejected = false;
+  const queuedEntry = {
+    traceId: "tr-sync-1",
+    helperPid: process.pid,
+    prompt: "p",
+    resolve: () => {},
+    reject: () => { rejected = true; },
+    signal: null,
+    onAbort: null,
+    timer: null,
+  };
+  const host = Object.assign(Object.create(BrowserHost.prototype), {
+    window: { isVisible: () => true, isMinimized: () => false },
+    visible: true,
+    surfaceActive: true,
+    boundsReady: true,
+    selectedTabId: "home",
+    authView: null,
+    turnTabs: new Map(),
+    manualTurnQueue: [queuedEntry],
+    presentPrimaryView() {},
+    presentTurnView() {},
+  });
+  host.syncViewVisibility();
+  assert.equal(rejected, false);
+  assert.equal(host.manualTurnQueue.length, 1);
+  assert.equal(host.manualTurnQueue[0].traceId, "tr-sync-1");
+});
+
+test("manualTabOpenCooldownSec queues consecutive new tabs, exposes queuedManualTurns, and drains early on confirmManualSent or skip", async () => {
+  let cooldownSec = 30;
+  let nextId = 1;
+  const published = [];
+  const fixture = Object.assign(Object.create(BrowserHost.prototype), {
+    state: { status: "ready", authenticated: true, title: "ChatGPT", url: "https://chatgpt.com/" },
+    visible: false,
+    surfaceActive: true,
+    boundsReady: true,
+    selectedTabId: "home",
+    turnTabs: new Map(),
+    threadTurnCounts: new Map(),
+    manualTurnQueue: [],
+    lastManualTabOpenedAt: 0,
+    manualTabCooldownTimer: null,
+    manualCompletionSignals: new Map(),
+    manualTerminalSignals: new Map(),
+    closedTurnOwners: new Map(),
+    userCancelledTurnOwners: new Map(),
+    clipboard: { writeText() {} },
+    logger: { info() {}, warn() {}, error() {} },
+    window: { isVisible: () => true, isMinimized: () => false, contentView: { removeChildView() {} } },
+    view: {
+      webContents: {
+        isDestroyed: () => false,
+        canGoBack: () => false,
+        canGoForward: () => false,
+        navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+        isLoading: () => false,
+        isLoadingMainFrame: () => false,
+        getZoomFactor: () => 1,
+        getTitle: () => "ChatGPT",
+        getURL: () => "https://chatgpt.com/",
+        focus() {},
+      },
+    },
+    getMaxBrowserTabs: () => 5,
+    getManualTabOpenCooldownSec: () => cooldownSec,
+    getTabTitleTemplate: () => "{project}: {prompt}",
+    getCustomTabTitles: () => ({}),
+    getAutoCopyManualPrompt: () => true,
+    getFocusWindowOnManualTurn: () => false,
+    getManualSubmitTimerEnabled: () => false,
+    publishState: (snap) => published.push(snap),
+    showWindow() {},
+    show() {},
+    hide() {},
+    syncViewVisibility() {},
+    syncAlertState() {},
+    syncPowerSaveBlocker() {},
+    writeDescriptor() {},
+    armManualTurnDeadline() {},
+    clearTabAlertState() {},
+    clearUnfinalizedDetection() {},
+    shouldAlertForTurnKind: () => false,
+    activeView() { return this.view; },
+    createManualTurnTab(traceId, helperPid, conversationKey, prompt, timeoutMs, turnKind, turnNumber, options = {}) {
+      const id = `tab-${nextId++}`;
+      const tab = {
+        id,
+        traceId,
+        helperPid,
+        conversationKey,
+        interactionMode: "manual",
+        manualState: "awaiting-user",
+        manualTurnKind: turnKind,
+        turnNumber: turnNumber ?? 1,
+        threadKey: options.threadKey || null,
+        autoTitleMeta: options.autoTitleMeta || null,
+        status: "running",
+        loading: false,
+        prompt,
+        promptDigest: createHash("sha256").update(prompt).digest("hex"),
+        manualWaiters: new Set(),
+        manualTerminalWaiters: new Set(),
+        view: {
+          webContents: {
+            isDestroyed: () => false,
+            canGoBack: () => false,
+            canGoForward: () => false,
+            navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+            isLoading: () => false,
+            isLoadingMainFrame: () => false,
+            getZoomFactor: () => 1,
+            getTitle: () => "ChatGPT",
+            getURL: () => "https://chatgpt.com/",
+            close() {},
+          },
+        },
+      };
+      tab.label = BrowserHost.prototype.resolveTabLabel.call(this, tab);
+      this.turnTabs.set(id, tab);
+      return tab;
+    },
+  });
+
+  // First turn opens immediately.
+  const first = await fixture.waitManualTurnStart("cd-1", process.pid, "prompt 1", undefined, undefined, false, {
+    autoTitleMeta: { project: "proj", prompt: "First" },
+  });
+  assert.equal(first.tabId, "tab-1");
+  assert.equal(fixture.queuedManualTurnsSnapshot().length, 0);
+
+  // Second turn arrives within 30s cooldown -> queued with waitingReason "cooldown".
+  const secondPromise = fixture.waitManualTurnStart("cd-2", process.pid, "prompt 2", undefined, undefined, false, {
+    autoTitleMeta: { project: "proj", prompt: "Second" },
+  });
+  const thirdPromise = fixture.waitManualTurnStart("cd-3", process.pid, "prompt 3", undefined, undefined, false, {
+    autoTitleMeta: { project: "proj", prompt: "Third" },
+  });
+  await Promise.resolve();
+  const queued = fixture.queuedManualTurnsSnapshot();
+  assert.equal(queued.length, 2);
+  assert.equal(queued[0].traceId, "cd-2");
+  assert.equal(queued[0].waitingReason, "cooldown");
+  assert.equal(typeof queued[0].cooldownUntil, "number");
+  assert.equal(queued[0].title, "proj: Second");
+
+  // Confirming Sent on tab-1 clears cooldown and immediately opens tab-2, then re-arms cooldown for tab-3.
+  fixture.confirmManualSent("tab-1");
+  const second = await secondPromise;
+  assert.equal(second.tabId, "tab-2");
+  assert.equal(fixture.queuedManualTurnsSnapshot().length, 1);
+  assert.equal(fixture.queuedManualTurnsSnapshot()[0].traceId, "cd-3");
+  assert.equal(fixture.queuedManualTurnsSnapshot()[0].waitingReason, "cooldown");
+
+  // Skipping cooldown opens tab-3 immediately.
+  fixture.skipManualTabCooldown();
+  const third = await thirdPromise;
+  assert.equal(third.tabId, "tab-3");
+  assert.equal(fixture.queuedManualTurnsSnapshot().length, 0);
+
+  // Clean up timers.
+  fixture.clearManualTabCooldown();
+});
+

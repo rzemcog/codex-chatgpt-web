@@ -394,6 +394,7 @@ class BrowserHost {
     getAutoCopyManualPrompt = () => true,
     getFocusWindowOnManualTurn = () => true,
     getMaxBrowserTabs = () => DEFAULT_MAX_BROWSER_TABS,
+    getManualTabOpenCooldownSec = () => 0,
     getCustomTabTitles = () => ({}),
     getTabTitleTemplate = () => DEFAULT_TAB_TITLE_TEMPLATE,
     setCustomTabTitles = () => {},
@@ -458,6 +459,7 @@ class BrowserHost {
     this.getAutoCopyManualPrompt = getAutoCopyManualPrompt;
     this.getFocusWindowOnManualTurn = getFocusWindowOnManualTurn;
     this.getMaxBrowserTabs = getMaxBrowserTabs;
+    this.getManualTabOpenCooldownSec = getManualTabOpenCooldownSec;
     this.getCustomTabTitles = getCustomTabTitles;
     this.getTabTitleTemplate = getTabTitleTemplate;
     this.setCustomTabTitles = setCustomTabTitles;
@@ -475,6 +477,8 @@ class BrowserHost {
     this.turnTabs = new Map();
     this.threadTurnCounts = new Map();
     this.manualTurnQueue = [];
+    this.lastManualTabOpenedAt = 0;
+    this.manualTabCooldownTimer = null;
     this.closedTurnOwners = new Map();
     this.userCancelledTurnOwners = new Map();
     this.manualTerminalSignals = new Map();
@@ -1911,6 +1915,7 @@ class BrowserHost {
           ]
         : [homeTab],
       maxTabs: typeof this.maxBrowserTabs === "function" ? this.maxBrowserTabs() : DEFAULT_MAX_BROWSER_TABS,
+      queuedManualTurns: BrowserHost.prototype.queuedManualTurnsSnapshot.call(this),
     };
   }
 
@@ -2231,15 +2236,6 @@ class BrowserHost {
       && browserViewVisible(this.visible, this.surfaceActive, this.boundsReady);
     const selected = this.selectedTurnTab();
     this.presentPrimaryView(visible && !this.authView && !selected);
-    for (const entry of [...this.ensureManualTurnQueue()]) {
-      const reject = entry.reject;
-      this.removeManualTurnQueueEntry(entry);
-      if (reject) {
-        const error = new Error("Browser host destroyed");
-        error.code = "turn_cancelled";
-        reject(error);
-      }
-    }
     for (const tab of this.turnTabs.values()) {
       const tabVisible = visible && !this.authView && selected?.id === tab.id;
       this.presentTurnView(tab, tabVisible);
@@ -2340,6 +2336,9 @@ class BrowserHost {
     }
     this.syncViewVisibility();
     this.syncAlertState();
+    if (tab.interactionMode === "manual" && (abortRunning || tab.manualState === "awaiting-user")) {
+      this.clearManualTabCooldown();
+    }
     this.publishState?.(this.snapshot());
     this.writeDescriptor();
     this.drainManualTurnQueue();
@@ -2775,6 +2774,105 @@ class BrowserHost {
     this.clipboard.writeText(prompt);
   }
 
+  manualTabOpenCooldownMs() {
+    const raw = typeof this.getManualTabOpenCooldownSec === "function" ? this.getManualTabOpenCooldownSec() : 0;
+    if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) return 0;
+    return Math.min(120, Math.max(0, Math.round(raw))) * 1_000;
+  }
+
+  manualTabCooldownUntil(now = Date.now()) {
+    const cooldownMs = this.manualTabOpenCooldownMs();
+    if (cooldownMs <= 0 || !this.lastManualTabOpenedAt) return null;
+    const until = this.lastManualTabOpenedAt + cooldownMs;
+    return until > now ? until : null;
+  }
+
+  clearManualTabCooldown({ resetTimestamp = true } = {}) {
+    if (this.manualTabCooldownTimer) {
+      clearTimeout(this.manualTabCooldownTimer);
+      this.manualTabCooldownTimer = null;
+    }
+    if (resetTimestamp) this.lastManualTabOpenedAt = 0;
+  }
+
+  armManualTabCooldownTimer(until) {
+    if (this.manualTabCooldownTimer) {
+      clearTimeout(this.manualTabCooldownTimer);
+      this.manualTabCooldownTimer = null;
+    }
+    if (typeof until !== "number" || !Number.isFinite(until)) return;
+    const delayMs = Math.max(1, until - Date.now());
+    this.manualTabCooldownTimer = setTimeout(() => {
+      this.manualTabCooldownTimer = null;
+      this.drainManualTurnQueue();
+      this.publishState?.(this.snapshot());
+    }, delayMs);
+    this.manualTabCooldownTimer.unref?.();
+  }
+
+  resolveQueuedTurnTitle(entry, position) {
+    const template = typeof this.getTabTitleTemplate === "function"
+      ? this.getTabTitleTemplate()
+      : DEFAULT_TAB_TITLE_TEMPLATE;
+    if (entry.autoTitleMeta && typeof template === "string" && template.trim()) {
+      const formatted = formatAutoTabTitle(template, {
+        project: entry.autoTitleMeta.project,
+        prompt: entry.autoTitleMeta.prompt,
+        turn: entry.turnNumber ?? 1,
+        ordinal: position,
+      });
+      if (formatted) return formatted;
+    }
+    if (entry.turnKind === "compaction" || entry.compaction) return `Compaction #${position}`;
+    return `Queued turn #${position}`;
+  }
+
+  queuedManualTurnsSnapshot() {
+    const queue = BrowserHost.prototype.ensureManualTurnQueue.call(this);
+    if (queue.length === 0) return [];
+    const maxTabs = typeof this.maxBrowserTabs === "function" ? this.maxBrowserTabs() : DEFAULT_MAX_BROWSER_TABS;
+    const tabsFull = (this.turnTabs?.size ?? 0) >= maxTabs;
+    const cooldownUntil = BrowserHost.prototype.manualTabCooldownUntil.call(this);
+    return queue.map((entry, index) => {
+      const position = index + 1;
+      const onCooldown = !tabsFull && cooldownUntil !== null;
+      return {
+        traceId: entry.traceId,
+        position,
+        title: entry.title || BrowserHost.prototype.resolveQueuedTurnTitle.call(this, entry, position),
+        turnKind: entry.turnKind || (entry.compaction ? "compaction" : "initial"),
+        compaction: entry.compaction === true,
+        waitingReason: onCooldown ? "cooldown" : "tabs-full",
+        cooldownUntil: onCooldown ? cooldownUntil : null,
+      };
+    });
+  }
+
+  cancelQueuedManualTurn(traceId) {
+    const queue = this.ensureManualTurnQueue();
+    const queued = queue.find(entry => entry.traceId === traceId);
+    if (queued) {
+      const reject = queued.reject;
+      this.removeManualTurnQueueEntry(queued);
+      this.rememberManualTerminal(traceId, queued.helperPid, "cancelled");
+      if (reject) {
+        const error = new Error(`Zero Risk turn ${traceId} is already cancelled`);
+        error.code = "turn_cancelled";
+        reject(error);
+      }
+      this.drainManualTurnQueue();
+      this.publishState?.(this.snapshot());
+    }
+    return this.snapshot();
+  }
+
+  skipManualTabCooldown() {
+    this.clearManualTabCooldown({ resetTimestamp: true });
+    this.drainManualTurnQueue();
+    this.publishState?.(this.snapshot());
+    return this.snapshot();
+  }
+
   ensureManualTurnQueue() {
     if (!Array.isArray(this.manualTurnQueue)) this.manualTurnQueue = [];
     return this.manualTurnQueue;
@@ -2800,10 +2898,12 @@ class BrowserHost {
   drainManualTurnQueue() {
     const queue = BrowserHost.prototype.ensureManualTurnQueue.call(this);
     const now = Date.now();
+    let changed = false;
     for (let index = queue.length - 1; index >= 0; index -= 1) {
       const entry = queue[index];
       if (!entry.resolve && entry.pendingReconnectUntil && now > entry.pendingReconnectUntil) {
         BrowserHost.prototype.removeManualTurnQueueEntry.call(this, entry);
+        changed = true;
       }
     }
     while (queue.length > 0) {
@@ -2823,13 +2923,20 @@ class BrowserHost {
           { threadKey: entry.threadKey, autoTitleMeta: entry.autoTitleMeta },
         );
         this.removeManualTurnQueueEntry(entry);
+        changed = true;
         resolve(lease);
       } catch (error) {
         if (error?.code === "browser_tabs_full") break;
+        if (error?.code === "manual_tab_cooldown") {
+          BrowserHost.prototype.armManualTabCooldownTimer?.call(this, error.cooldownUntil);
+          break;
+        }
         this.removeManualTurnQueueEntry(entry);
+        changed = true;
         reject(error);
       }
     }
+    if (changed) this.publishState?.(this.snapshot());
   }
 
   async waitManualTurnStart(
@@ -2845,6 +2952,7 @@ class BrowserHost {
     signal?.throwIfAborted();
     const queue = this.ensureManualTurnQueue();
     const existingEntry = queue.find(entry => entry.traceId === traceId);
+    let pendingCooldownUntil = null;
     if (existingEntry) {
       if (existingEntry.helperPid !== helperPid) {
         if (processRunning(existingEntry.helperPid)) {
@@ -2889,10 +2997,14 @@ class BrowserHost {
             { threadKey, autoTitleMeta },
           );
           this.removeManualTurnQueueEntry(existingEntry);
+          this.publishState?.(this.snapshot());
           return lease;
         } catch (error) {
-          if (error?.code !== "browser_tabs_full") {
+          if (error?.code === "manual_tab_cooldown") {
+            pendingCooldownUntil = error.cooldownUntil;
+          } else if (error?.code !== "browser_tabs_full") {
             this.removeManualTurnQueueEntry(existingEntry);
+            this.publishState?.(this.snapshot());
             throw error;
           }
         }
@@ -2911,10 +3023,17 @@ class BrowserHost {
           { threadKey, autoTitleMeta },
         );
       } catch (error) {
-        if (error?.code !== "browser_tabs_full") throw error;
+        if (error?.code === "manual_tab_cooldown") {
+          pendingCooldownUntil = error.cooldownUntil;
+        } else if (error?.code !== "browser_tabs_full") {
+          throw error;
+        }
       }
     }
     signal?.throwIfAborted();
+    if (pendingCooldownUntil !== null) {
+      this.armManualTabCooldownTimer(pendingCooldownUntil);
+    }
     return await new Promise((resolve, reject) => {
       const entry = existingEntry || {
         traceId,
@@ -2927,6 +3046,11 @@ class BrowserHost {
         turnNumber,
         threadKey,
         autoTitleMeta,
+        enqueuedAt: Date.now(),
+        title: this.resolveQueuedTurnTitle(
+          { turnKind, turnNumber, compaction, autoTitleMeta },
+          queue.length + 1,
+        ),
         resolve: null,
         reject: null,
         signal: null,
@@ -2934,7 +3058,10 @@ class BrowserHost {
         timer: null,
         pendingReconnectUntil: null,
       };
-      if (!existingEntry) queue.push(entry);
+      if (!existingEntry) {
+        queue.push(entry);
+        this.publishState?.(this.snapshot());
+      }
       entry.resolve = resolve;
       entry.reject = reject;
       entry.signal = signal || null;
@@ -2958,6 +3085,7 @@ class BrowserHost {
         entry.onAbort = () => {
           if (entry.resolve !== resolve) return;
           this.removeManualTurnQueueEntry(entry);
+          this.publishState?.(this.snapshot());
           reject(signal.reason instanceof Error ? signal.reason : new DOMException("Manual turn start aborted", "AbortError"));
           this.drainManualTurnQueue();
         };
@@ -3124,6 +3252,13 @@ class BrowserHost {
       tab.sentAt = null;
       tab.manualTerminalResolutionSuppressed = false;
     } else {
+      const cooldownUntil = this.manualTabCooldownUntil();
+      if (cooldownUntil !== null) {
+        const error = new Error("Manual tab open cooldown active");
+        error.code = "manual_tab_cooldown";
+        error.cooldownUntil = cooldownUntil;
+        throw error;
+      }
       tab = this.createManualTurnTab(
         traceId,
         helperPid,
@@ -3135,6 +3270,7 @@ class BrowserHost {
         { threadKey: effectiveThreadKey, autoTitleMeta },
       );
       tab.manualCompaction = compaction;
+      this.lastManualTabOpenedAt = Date.now();
       if (this.getAutoCopyManualPrompt?.() !== false) {
         try {
           this.writeManualPrompt(prompt);
@@ -3330,6 +3466,8 @@ class BrowserHost {
     tab.message = "Prompt sent; waiting for ChatGPT to start through the Codex harness";
     for (const resolve of tab.manualWaiters) resolve({ status: "sent", sentAt: tab.sentAt });
     tab.manualWaiters.clear();
+    this.clearManualTabCooldown();
+    this.drainManualTurnQueue();
     this.publishState?.(this.snapshot());
     this.logger.info("browser.manual_prompt_confirmed", { tabId: tab.id, traceId: tab.traceId });
     return this.snapshot();
@@ -3453,6 +3591,7 @@ class BrowserHost {
         reject(error);
       }
       this.drainManualTurnQueue();
+      this.publishState?.(this.snapshot());
       return { cancelledByUser: true };
     }
     const tab = [...this.turnTabs.values()].find(candidate => candidate.traceId === traceId);
@@ -4280,6 +4419,7 @@ class BrowserHost {
     }
     this.closeAuthView(this.authView, true);
     this.clearHomeNavigationTimeout();
+    this.clearManualTabCooldown();
     if (this.turnLeaseSweep) clearInterval(this.turnLeaseSweep);
     if (this.resumeListener && powerMonitor && typeof powerMonitor.removeListener === "function") {
       powerMonitor.removeListener("resume", this.resumeListener);

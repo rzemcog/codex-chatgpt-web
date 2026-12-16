@@ -757,6 +757,75 @@ function registerIpc({ logger, stateStore }) {
   handle("launcher:browser-tab-select", (_event, tabId) => browserHost.selectTab(tabId));
   handle("launcher:browser-tab-close", (_event, tabId) => browserHost.closeTab(tabId));
   handle("launcher:browser-tab-rename", (_event, tabId, title) => browserHost.renameTab(tabId, title));
+  handle("launcher:browser-tab-menu", (_event, anchor) => {
+    const snapshot = browserHost.snapshot();
+    const phaseLabel = (tab) => {
+      if (tab.unfinalizedSuspected) return "Unfinalized";
+      if (tab.manualState === "awaiting-user") return "Awaiting paste";
+      if (tab.manualState === "sent") return "Sent";
+      if (tab.status === "running") return "Running";
+      if (tab.status === "error") return "Error";
+      if (tab.status === "ready") return "Ready";
+      return "";
+    };
+    const template = (snapshot.tabs || []).map((tab) => {
+      const title = tab.customTitle || tab.title || "ChatGPT";
+      const turnSuffix = typeof tab.turnNumber === "number" && tab.turnNumber > 0 ? ` #${tab.turnNumber}` : "";
+      const phase = phaseLabel(tab);
+      const phaseSuffix = phase ? ` · ${phase}` : "";
+      return {
+        label: `${title}${turnSuffix}${phaseSuffix}`,
+        type: "checkbox",
+        checked: tab.id === snapshot.activeTabId,
+        click: () => {
+          browserHost?.selectTab(tab.id);
+        },
+      };
+    });
+    const queued = snapshot.queuedManualTurns || [];
+    if (queued.length > 0) {
+      if (template.length > 0) template.push({ type: "separator" });
+      template.push({ label: `Queued turns (${queued.length})`, enabled: false });
+      if (queued.some((item) => item.waitingReason === "cooldown")) {
+        template.push({
+          label: "Open next now",
+          click: () => {
+            browserHost?.skipManualTabCooldown();
+          },
+        });
+      }
+      const now = Date.now();
+      for (const item of queued) {
+        const reason = item.waitingReason === "cooldown" && item.cooldownUntil
+          ? `Cooldown ${Math.max(1, Math.ceil((item.cooldownUntil - now) / 1000))}s`
+          : "Tabs full";
+        template.push({
+          label: `#${item.position} ${item.title} (${reason})`,
+          submenu: [
+            {
+              label: "Cancel",
+              click: () => {
+                browserHost?.cancelQueuedManualTurn(item.traceId);
+              },
+            },
+          ],
+        });
+      }
+    }
+    const popupOptions = { window: mainWindow };
+    if (anchor
+      && typeof anchor.x === "number"
+      && Number.isFinite(anchor.x)
+      && typeof anchor.y === "number"
+      && Number.isFinite(anchor.y)) {
+      popupOptions.x = Math.round(anchor.x);
+      popupOptions.y = Math.round(anchor.y);
+    }
+    Menu.buildFromTemplate(template).popup(popupOptions);
+    return true;
+  });
+  handle("launcher:manual-queue-cancel", (_event, traceId) => browserHost.cancelQueuedManualTurn(traceId));
+  handle("launcher:manual-cooldown-skip", () => browserHost.skipManualTabCooldown());
   handle("launcher:manual-prompt-copy", (_event, tabId) => browserHost.copyManualPrompt(tabId));
   handle("launcher:manual-prompt-sent", (_event, tabId) => browserHost.confirmManualSent(tabId));
   handle("launcher:manual-alert-mute", (_event, tabId) => browserHost.muteManualAlert(tabId ?? null));
@@ -1192,6 +1261,19 @@ function registerIpc({ logger, stateStore }) {
       }
       return next;
     }
+    if (key === "manualTabOpenCooldownSec") {
+      if (typeof value !== "number" || !Number.isFinite(value)) {
+        throw new Error("Manual tab open cooldown must be a finite number");
+      }
+      const clamped = Math.min(120, Math.max(0, Math.round(value)));
+      const next = stateStore.update({ manualTabOpenCooldownSec: clamped });
+      if (browserHost) {
+        if (clamped === 0) browserHost.clearManualTabCooldown?.();
+        browserHost.drainManualTurnQueue?.();
+        send("launcher:browser-state", browserHost.snapshot());
+      }
+      return next;
+    }
     const booleanKey = key === "keepRunningOnClose"
       || key === "showBrowserDuringTurns"
       || key === "multiRowBrowserTabs"
@@ -1540,6 +1622,7 @@ async function start() {
     getAutoCopyManualPrompt: () => stateStore.read().autoCopyManualPrompt,
     getFocusWindowOnManualTurn: () => stateStore.read().focusWindowOnManualTurn,
     getMaxBrowserTabs: () => stateStore.read().maxBrowserTabs,
+    getManualTabOpenCooldownSec: () => stateStore.read().manualTabOpenCooldownSec,
     getCustomTabTitles: () => stateStore.read().customTabTitles,
     getTabTitleTemplate: () => stateStore.read().tabTitleTemplate,
     setCustomTabTitles: (customTabTitles) => {

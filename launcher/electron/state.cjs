@@ -8,6 +8,9 @@ const MANUAL_TIMEOUT_MAX_SEC = 3600;
 const MIN_BROWSER_TABS = 1;
 const MAX_BROWSER_TABS = 12;
 const DEFAULT_MAX_BROWSER_TABS = 5;
+const MANUAL_TAB_OPEN_COOLDOWN_MIN_SEC = 0;
+const MANUAL_TAB_OPEN_COOLDOWN_MAX_SEC = 120;
+const DEFAULT_MANUAL_TAB_OPEN_COOLDOWN_SEC = 0;
 const MAX_CUSTOM_TAB_TITLE_LENGTH = 100;
 const MAX_CUSTOM_TAB_TITLES = 200;
 const DEFAULT_TAB_TITLE_TEMPLATE = "{project}: {prompt}";
@@ -52,6 +55,7 @@ const DEFAULT_STATE = Object.freeze({
   keepRunningOnClose: true,
   showBrowserDuringTurns: true,
   maxBrowserTabs: DEFAULT_MAX_BROWSER_TABS,
+  manualTabOpenCooldownSec: DEFAULT_MANUAL_TAB_OPEN_COOLDOWN_SEC,
   multiRowBrowserTabs: false,
   autoApproveToolCalls: false,
   browserInteractionMode: "automatic",
@@ -246,6 +250,12 @@ function readState(filePath) {
       state.mcpGuideStep = DEFAULT_STATE.mcpGuideStep;
     }
     state.maxBrowserTabs = normalizeMaxBrowserTabs(state.maxBrowserTabs);
+    state.manualTabOpenCooldownSec = clampInteger(
+      state.manualTabOpenCooldownSec,
+      MANUAL_TAB_OPEN_COOLDOWN_MIN_SEC,
+      MANUAL_TAB_OPEN_COOLDOWN_MAX_SEC,
+      DEFAULT_STATE.manualTabOpenCooldownSec,
+    );
     if (state.sessionRefreshReminderAt !== null
       && (typeof state.sessionRefreshReminderAt !== "string"
         || !Number.isFinite(Date.parse(state.sessionRefreshReminderAt)))) {
@@ -444,7 +454,10 @@ function createStateStore(filePath) {
 
 module.exports = {
   DEFAULT_MAX_BROWSER_TABS,
+  DEFAULT_MANUAL_TAB_OPEN_COOLDOWN_SEC,
   DEFAULT_TAB_TITLE_TEMPLATE,
+  MANUAL_TAB_OPEN_COOLDOWN_MAX_SEC,
+  MANUAL_TAB_OPEN_COOLDOWN_MIN_SEC,
   MANUAL_ALERT_COMPACTION_CONNECT_TIMEOUT_MAX_SEC,
   MANUAL_ALERT_COMPACTION_CONNECT_TIMEOUT_MIN_SEC,
   MAX_TAB_TITLE_TEMPLATE_LENGTH,

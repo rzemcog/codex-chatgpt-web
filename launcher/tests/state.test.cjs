@@ -76,6 +76,7 @@ test("launcher state persists onboarding, language, and autostart atomically", (
       keepRunningOnClose: true,
       showBrowserDuringTurns: true,
       maxBrowserTabs: 5,
+      manualTabOpenCooldownSec: 0,
       multiRowBrowserTabs: false,
       autoApproveToolCalls: false,
       browserInteractionMode: "automatic",
@@ -142,6 +143,7 @@ test("launcher state persists onboarding, language, and autostart atomically", (
       keepRunningOnClose: false,
       showBrowserDuringTurns: true,
       maxBrowserTabs: 5,
+      manualTabOpenCooldownSec: 0,
       multiRowBrowserTabs: false,
       autoApproveToolCalls: false,
       browserInteractionMode: "automatic",
@@ -259,6 +261,7 @@ test("persisted sidebar corruption is repaired without changing the rest of laun
       keepRunningOnClose: true,
       showBrowserDuringTurns: true,
       maxBrowserTabs: 5,
+      manualTabOpenCooldownSec: 0,
       multiRowBrowserTabs: false,
       autoApproveToolCalls: false,
       browserInteractionMode: "automatic",
@@ -682,6 +685,29 @@ test("tabTitleTemplate defaults, trims to 120 chars, allows empty string, and re
 
     fs.writeFileSync(file, JSON.stringify({ version: 1, tabTitleTemplate: 42 }));
     assert.equal(createStateStore(file).read().tabTitleTemplate, "{project}: {prompt}");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("manualTabOpenCooldownSec defaults to 0 and clamps persisted values to 0..120", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-manual-cooldown-state-"));
+  const file = path.join(root, "state.json");
+  try {
+    assert.equal(createStateStore(file).read().manualTabOpenCooldownSec, 0);
+    for (const [raw, expected] of [
+      [-5, 0],
+      [0, 0],
+      [15, 15],
+      [120, 120],
+      [999, 120],
+      [4.6, 5],
+      ["invalid", 0],
+      [null, 0],
+    ]) {
+      fs.writeFileSync(file, JSON.stringify({ version: 1, manualTabOpenCooldownSec: raw }));
+      assert.equal(createStateStore(file).read().manualTabOpenCooldownSec, expected);
+    }
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

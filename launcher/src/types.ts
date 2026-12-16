@@ -77,6 +77,7 @@ export interface LauncherState {
   keepRunningOnClose: boolean;
   showBrowserDuringTurns: boolean;
   maxBrowserTabs: number;
+  manualTabOpenCooldownSec: number;
   multiRowBrowserTabs: boolean;
   autoApproveToolCalls: boolean;
   browserInteractionMode: BrowserInteractionMode;
@@ -149,6 +150,17 @@ export interface BrowserState {
   activeTabId: string;
   maxTabs: number;
   tabs: BrowserTabState[];
+  queuedManualTurns?: QueuedManualTurnState[];
+}
+
+export interface QueuedManualTurnState {
+  traceId: string;
+  position: number;
+  title: string;
+  turnKind: "initial" | "compaction" | "post-compaction" | "retained";
+  compaction: boolean;
+  waitingReason: "tabs-full" | "cooldown";
+  cooldownUntil: number | null;
 }
 
 export interface BrowserTabState {
@@ -257,6 +269,9 @@ export interface LauncherApi {
   selectBrowserTab(tabId: string): Promise<BrowserState>;
   closeBrowserTab(tabId: string): Promise<BrowserState>;
   renameBrowserTab(tabId: string, title: string): Promise<BrowserState>;
+  showBrowserTabMenu(anchor?: { x: number; y: number }): Promise<boolean>;
+  cancelQueuedManualTurn(traceId: string): Promise<BrowserState>;
+  skipManualTabCooldown(): Promise<BrowserState>;
   copyManualPrompt(tabId: string): Promise<BrowserState>;
   confirmManualSent(tabId: string): Promise<BrowserState>;
   muteManualAlert(tabId?: string): Promise<BrowserState>;
@@ -323,6 +338,7 @@ export interface LauncherApi {
       | "manualSubmitTimeoutSec"
       | "manualCompactionSubmitTimeoutSec"
       | "maxBrowserTabs"
+      | "manualTabOpenCooldownSec"
       | "unfinalizedWebRequestGraceSec"
       | "unfinalizedSentStreamGraceSec"
       | "unfinalizedMcpSilenceSec",

@@ -384,14 +384,12 @@ function LauncherShell({
   const [alertState, setAlertState] = useState<ManualAlertState>(
     () => snapshot.alertState ?? { active: false, activeEvent: null, tabs: [] },
   );
-  const [allTabsMenuOpen, setAllTabsMenuOpen] = useState(false);
   const soundEngineRef = useRef<AlertSoundEngine | null>(null);
   if (!soundEngineRef.current) soundEngineRef.current = new AlertSoundEngine();
   const browserSlotRef = useCallback((node: HTMLDivElement | null) => setBrowserSlot(node), []);
   const browserSurfaceActive = surface === "browser"
     && !(compactSidebar && sidebarOpen)
-    && !biggerContextRecommendationOpen
-    && !allTabsMenuOpen;
+    && !biggerContextRecommendationOpen;
   const needsBrowser = snapshot.state.browserInteractionMode === "automatic"
     && browser?.authenticated !== true;
   const needsSetup = !needsBrowser && !interactionSetupComplete;
@@ -723,7 +721,6 @@ function LauncherShell({
           >
             {surface === "browser" ? (
               <BrowserSurface
-                allTabsMenuOpen={allTabsMenuOpen}
                 autoCopyManualPrompt={snapshot.state.autoCopyManualPrompt}
                 browser={browser}
                 browserSlotRef={browserSlotRef}
@@ -732,7 +729,6 @@ function LauncherShell({
                 multiRowBrowserTabs={snapshot.state.multiRowBrowserTabs}
                 operation={operation}
                 platform={snapshot.platform}
-                setAllTabsMenuOpen={setAllTabsMenuOpen}
                 setError={setError}
                 tabIndicatorStyle={snapshot.state.tabIndicatorStyle}
                 tabPulseOnlyWhenAwaitingUser={snapshot.state.tabPulseOnlyWhenAwaitingUser}
@@ -894,7 +890,6 @@ function SidebarItem({
 }
 
 function BrowserSurface({
-  allTabsMenuOpen = false,
   autoCopyManualPrompt = true,
   browser,
   browserSlotRef,
@@ -903,12 +898,10 @@ function BrowserSurface({
   multiRowBrowserTabs = false,
   operation,
   platform,
-  setAllTabsMenuOpen = () => {},
   setError,
   tabIndicatorStyle = "vivid",
   tabPulseOnlyWhenAwaitingUser = true,
 }: {
-  allTabsMenuOpen?: boolean;
   autoCopyManualPrompt?: boolean;
   browser: BrowserState | null;
   browserSlotRef: (node: HTMLDivElement | null) => void;
@@ -917,7 +910,6 @@ function BrowserSurface({
   multiRowBrowserTabs?: boolean;
   operation: OperationState | null;
   platform: string;
-  setAllTabsMenuOpen?: (open: boolean) => void;
   setError: (error: string | null) => void;
   tabIndicatorStyle?: "minimal" | "vivid";
   tabPulseOnlyWhenAwaitingUser?: boolean;
@@ -926,31 +918,34 @@ function BrowserSurface({
   const [passkeyContinuationRequested, setPasskeyContinuationRequested] = useState(false);
   const [editingTabId, setEditingTabId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState("");
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const editInputRef = useRef<HTMLInputElement>(null);
   const cancelEditRef = useRef(false);
   const tabScrollRef = useRef<HTMLDivElement>(null);
   const activeTabId = browser?.tabs.find((tab) => tab.active)?.id;
+  const queuedManualTurns = browser?.queuedManualTurns ?? [];
+  const nextCooldownUntil = queuedManualTurns.find((item) => typeof item.cooldownUntil === "number")?.cooldownUntil ?? null;
 
   useEffect(() => {
-    if (multiRowBrowserTabs) {
-      setAllTabsMenuOpen(false);
-      return;
-    }
-    if (!activeTabId) return;
+    if (multiRowBrowserTabs || !activeTabId) return;
     const container = tabScrollRef.current;
     if (!container) return;
     const activeEl = container.querySelector<HTMLElement>('[aria-selected="true"]');
     activeEl?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
-  }, [activeTabId, multiRowBrowserTabs, setAllTabsMenuOpen]);
+  }, [activeTabId, multiRowBrowserTabs]);
 
   useEffect(() => {
-    if (!allTabsMenuOpen) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setAllTabsMenuOpen(false);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [allTabsMenuOpen, setAllTabsMenuOpen]);
+    if (nextCooldownUntil === null) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 500);
+    return () => window.clearInterval(timer);
+  }, [nextCooldownUntil]);
+
+  const openTabMenu = (target?: HTMLElement | null) => {
+    const rect = target?.getBoundingClientRect?.();
+    const anchor = rect ? { x: rect.left, y: rect.bottom } : undefined;
+    void api!.showBrowserTabMenu(anchor).catch((cause) => setError(messageOf(cause)));
+  };
   const passkeyPhase = browser?.passkeyPhase;
   const passkeyActive = passkeyStarting || Boolean(passkeyPhase);
   const visible = browser?.visible === true;
@@ -1205,59 +1200,33 @@ function BrowserSurface({
         })}
         </div>
         {!multiRowBrowserTabs ? (
-          <div className={`all-tabs-menu${allTabsMenuOpen ? " is-open" : ""}`}>
+          <div className="all-tabs-menu">
             <button
-              aria-expanded={allTabsMenuOpen}
-              aria-haspopup="listbox"
+              aria-haspopup="menu"
               aria-label={copy.allBrowserTabs}
               className="all-tabs-trigger"
-              onClick={() => setAllTabsMenuOpen(!allTabsMenuOpen)}
+              onClick={(event) => openTabMenu(event.currentTarget)}
               title={copy.allBrowserTabs}
               type="button"
             >
               <span aria-hidden="true">▼</span>
               <span>{(browser?.tabs ?? []).length}</span>
             </button>
-            {allTabsMenuOpen ? (
-              <>
-                <div className="all-tabs-scrim" onClick={() => setAllTabsMenuOpen(false)} />
-                <div aria-label={copy.allBrowserTabs} className="all-tabs-panel" role="listbox">
-                  {(browser?.tabs ?? []).map((tab) => {
-                    const displayTitle = tab.customTitle ?? browserTabTitleFromTitle(tab.title, copy);
-                    return (
-                      <button
-                        aria-selected={tab.active}
-                        className={`all-tabs-item${tab.active ? " is-active" : ""}`}
-                        key={tab.id}
-                        onClick={() => {
-                          setAllTabsMenuOpen(false);
-                          void selectTab(tab.id);
-                        }}
-                        role="option"
-                        type="button"
-                      >
-                        {tab.loading ? <i className="tab-spinner" /> : <StateDot state={browserTabTone(tab.status)} />}
-                        <span className="all-tabs-item-title">{displayTitle}</span>
-                        {tab.alertNeedsAttention || tab.alertConnectWarning ? (
-                          <span
-                            className={`tab-alert-badge${tab.alertConnectWarning ? " is-warning" : ""}`}
-                            title={tab.alertConnectWarning
-                              ? copy.manualAlertTabConnectWarningBadge
-                              : copy.manualAlertTabAttentionBadge}
-                          />
-                        ) : null}
-                        {tab.unfinalizedSuspected ? (
-                          <span className="browser-tab-badge" title={copy.manualUnfinalizedTitle}>
-                            {copy.manualUnfinalizedBadge}
-                          </span>
-                        ) : null}
-                      </button>
-                    );
-                  })}
-                </div>
-              </>
-            ) : null}
           </div>
+        ) : null}
+        {queuedManualTurns.length > 0 ? (
+          <button
+            aria-haspopup="menu"
+            className="browser-queue-badge"
+            onClick={(event) => openTabMenu(event.currentTarget)}
+            title={copy.allBrowserTabs}
+            type="button"
+          >
+            <span>{copy.browserQueueBadge.replace("{count}", String(queuedManualTurns.length))}</span>
+            {nextCooldownUntil !== null && nextCooldownUntil > nowMs ? (
+              <span>{`(${Math.max(1, Math.ceil((nextCooldownUntil - nowMs) / 1000))}s)`}</span>
+            ) : null}
+          </button>
         ) : null}
         <div className="browser-tab-drag draggable" />
       </div>
@@ -2327,6 +2296,18 @@ function SettingsSurface({
               <option key={count} value={count}>{count}</option>
             ))}
           </select>
+        </SettingRow>
+        <SettingRow body={copy.manualTabOpenCooldownSecBody} label={copy.manualTabOpenCooldownSec}>
+          <NumberPreferenceInput
+            disabled={busy}
+            label={copy.manualTabOpenCooldownSec}
+            max={120}
+            min={0}
+            onCommit={(value) => void api!.setPreference("manualTabOpenCooldownSec", value)
+              .then(updateState)
+              .catch((cause) => setError(messageOf(cause)))}
+            value={snapshot.state.manualTabOpenCooldownSec}
+          />
         </SettingRow>
         <SettingRow body={copy.tabTitleTemplateBody} label={copy.tabTitleTemplate}>
           <input
