@@ -36,6 +36,7 @@ import type {
   OperationState,
   PromptProfile,
   PromptProfileBaseDefaults,
+  PromptProfileContextPreset,
   PromptProfilesSnapshot,
   Surface,
 } from "./types";
@@ -2859,6 +2860,66 @@ function SettingsSurface({
   );
 }
 
+const PROMPT_CONTEXT_WINDOW_MIN = 16_000;
+const PROMPT_CONTEXT_WINDOW_MAX = 1_050_000;
+const PROMPT_AUTO_COMPACT_MIN = 8_000;
+const PROMPT_AUTO_COMPACT_HEADROOM = 1_000;
+
+const PROMPT_OVERRIDE_FIELDS = [
+  "sharedContract",
+  "transportContract",
+  "answerContract",
+  "compactPrompt",
+  "mcpInstructions",
+] as const;
+
+type PromptOverrideField = typeof PROMPT_OVERRIDE_FIELDS[number];
+
+function formatTokenCountK(tokens: number): string {
+  return tokens >= 1000 ? `${Math.round(tokens / 1000)}k` : String(tokens);
+}
+
+function resolveProfileContextSummary(
+  profile: Pick<PromptProfile, "contextPreset" | "contextWindow" | "autoCompactTokenLimit">,
+  copy: Copy,
+): string {
+  const preset = profile.contextPreset ?? "inherit";
+  if (preset === "instant") return copy.promptProfileContextInstant;
+  if (preset === "thinking") return copy.promptProfileContextThinking;
+  if (preset === "pro") return copy.promptProfileContextPro;
+  if (preset === "custom" && typeof profile.contextWindow === "number") {
+    const ac = typeof profile.autoCompactTokenLimit === "number"
+      ? profile.autoCompactTokenLimit
+      : Math.floor(profile.contextWindow * 0.85);
+    return `${formatTokenCountK(profile.contextWindow)} / ${formatTokenCountK(ac)}`;
+  }
+  return copy.promptProfileContextInheritLabel;
+}
+
+function isCustomContextValid(draft: Omit<PromptProfile, "builtIn">): boolean {
+  if ((draft.contextPreset ?? "inherit") !== "custom") return true;
+  const cw = draft.contextWindow;
+  if (
+    typeof cw !== "number"
+    || !Number.isSafeInteger(cw)
+    || cw < PROMPT_CONTEXT_WINDOW_MIN
+    || cw > PROMPT_CONTEXT_WINDOW_MAX
+  ) {
+    return false;
+  }
+  const ac = draft.autoCompactTokenLimit;
+  const maxAc = cw - PROMPT_AUTO_COMPACT_HEADROOM;
+  if (
+    typeof ac !== "number"
+    || !Number.isSafeInteger(ac)
+    || ac < PROMPT_AUTO_COMPACT_MIN
+    || ac > maxAc
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function emptyProfileDraft(
   baseDefaults?: Record<BuiltInPromptProfileId, PromptProfileBaseDefaults>,
 ): Omit<PromptProfile, "builtIn"> {
@@ -2870,11 +2931,12 @@ function emptyProfileDraft(
     exposeAsModel: true,
     slimResumePrompt: base?.slimResumePrompt ?? true,
     slimCompactionPrompt: base?.slimCompactionPrompt ?? true,
-    sharedContract: "",
-    transportContract: "",
-    answerContract: "",
-    compactPrompt: "",
-    mcpInstructions: "",
+    contextPreset: "inherit",
+    sharedContract: base?.sharedContract ?? "",
+    transportContract: base?.transportContract ?? "",
+    answerContract: base?.answerContract ?? "",
+    compactPrompt: base?.compactPrompt ?? "",
+    mcpInstructions: base?.mcpInstructions ?? "",
   };
 }
 
@@ -2903,6 +2965,7 @@ function PromptExpertPreview({
 
   const totalChars = sections.reduce((sum, item) => sum + item.text.length, 0);
   const approxTokens = Math.ceil(totalChars / 4);
+  const contextSummary = resolveProfileContextSummary(profile, copy);
 
   return (
     <div className="prompt-expert-panel">
@@ -2912,6 +2975,8 @@ function PromptExpertPreview({
           <code>slimResumePrompt={profile.slimResumePrompt ? copy.promptProfileExpertOn : copy.promptProfileExpertOff}</code>
           {", "}
           <code>slimCompactionPrompt={profile.slimCompactionPrompt ? copy.promptProfileExpertOn : copy.promptProfileExpertOff}</code>
+          {" · "}
+          {copy.promptProfileExpertContext}: <code>{contextSummary}</code>
         </span>
         <span className="prompt-expert-size">
           {copy.promptProfileExpertSize
@@ -2979,10 +3044,24 @@ function PromptProfilesSection({
   };
 
   const saveDraft = async () => {
-    if (!editing) return;
+    if (!editing || !isCustomContextValid(editing)) return;
     setBusy(true);
     setError(null);
     try {
+      const base = baseDefaults?.[editing.baseProfile];
+      const overrideOrUndefined = (key: PromptOverrideField) => {
+        const raw = editing[key] ?? "";
+        const trimmed = raw.trim();
+        if (!trimmed) return undefined;
+        if (base && trimmed === base[key].trim()) return undefined;
+        return raw;
+      };
+      const sharedContract = overrideOrUndefined("sharedContract");
+      const transportContract = overrideOrUndefined("transportContract");
+      const answerContract = overrideOrUndefined("answerContract");
+      const compactPrompt = overrideOrUndefined("compactPrompt");
+      const mcpInstructions = overrideOrUndefined("mcpInstructions");
+      const preset = editing.contextPreset ?? "inherit";
       const payload: Omit<PromptProfile, "builtIn"> = {
         id: editing.id,
         name: editing.name,
@@ -2990,11 +3069,20 @@ function PromptProfilesSection({
         exposeAsModel: editing.exposeAsModel,
         slimResumePrompt: editing.slimResumePrompt,
         slimCompactionPrompt: editing.slimCompactionPrompt,
-        ...(editing.sharedContract?.trim() ? { sharedContract: editing.sharedContract } : {}),
-        ...(editing.transportContract?.trim() ? { transportContract: editing.transportContract } : {}),
-        ...(editing.answerContract?.trim() ? { answerContract: editing.answerContract } : {}),
-        ...(editing.compactPrompt?.trim() ? { compactPrompt: editing.compactPrompt } : {}),
-        ...(editing.mcpInstructions?.trim() ? { mcpInstructions: editing.mcpInstructions } : {}),
+        ...(preset !== "inherit" ? { contextPreset: preset } : {}),
+        ...(preset === "custom" && typeof editing.contextWindow === "number"
+          ? {
+              contextWindow: editing.contextWindow,
+              ...(typeof editing.autoCompactTokenLimit === "number"
+                ? { autoCompactTokenLimit: editing.autoCompactTokenLimit }
+                : {}),
+            }
+          : {}),
+        ...(sharedContract !== undefined ? { sharedContract } : {}),
+        ...(transportContract !== undefined ? { transportContract } : {}),
+        ...(answerContract !== undefined ? { answerContract } : {}),
+        ...(compactPrompt !== undefined ? { compactPrompt } : {}),
+        ...(mcpInstructions !== undefined ? { mcpInstructions } : {}),
       };
       const result = await api!.savePromptProfile(payload);
       setProfilesSnapshot({
@@ -3067,11 +3155,11 @@ function PromptProfilesSection({
       ...editing,
       slimResumePrompt: editingBaseDefaults?.slimResumePrompt ?? editing.baseProfile === "compact",
       slimCompactionPrompt: editingBaseDefaults?.slimCompactionPrompt ?? editing.baseProfile === "compact",
-      sharedContract: "",
-      transportContract: "",
-      answerContract: "",
-      compactPrompt: "",
-      mcpInstructions: "",
+      sharedContract: editingBaseDefaults?.sharedContract ?? "",
+      transportContract: editingBaseDefaults?.transportContract ?? "",
+      answerContract: editingBaseDefaults?.answerContract ?? "",
+      compactPrompt: editingBaseDefaults?.compactPrompt ?? "",
+      mcpInstructions: editingBaseDefaults?.mcpInstructions ?? "",
     });
   };
 
@@ -3141,6 +3229,7 @@ function PromptProfilesSection({
               <small>
                 <code>{profile.id}</code>
                 {profile.builtIn ? ` · ${copy.promptProfileBuiltInBadge}` : ""}
+                {` · ${resolveProfileContextSummary(profile, copy)}`}
                 {profile.exposeAsModel ? ` · ${copy.promptProfileModelRoutePrefix} chatgpt-web/zero-risk/${profile.id}` : ""}
               </small>
             </div>
@@ -3158,6 +3247,7 @@ function PromptProfilesSection({
                   <SecondaryButton
                     disabled={busy}
                     onClick={() => {
+                      const base = baseDefaults?.[profile.baseProfile];
                       setIsNew(false);
                       setSlimFlagsDirty(false);
                       setEditing({
@@ -3167,11 +3257,14 @@ function PromptProfilesSection({
                         exposeAsModel: profile.exposeAsModel,
                         slimResumePrompt: profile.slimResumePrompt,
                         slimCompactionPrompt: profile.slimCompactionPrompt,
-                        sharedContract: profile.sharedContract ?? "",
-                        transportContract: profile.transportContract ?? "",
-                        answerContract: profile.answerContract ?? "",
-                        compactPrompt: profile.compactPrompt ?? "",
-                        mcpInstructions: profile.mcpInstructions ?? "",
+                        contextPreset: profile.contextPreset ?? "inherit",
+                        contextWindow: profile.contextWindow,
+                        autoCompactTokenLimit: profile.autoCompactTokenLimit,
+                        sharedContract: profile.sharedContract?.trim() ? profile.sharedContract : (base?.sharedContract ?? ""),
+                        transportContract: profile.transportContract?.trim() ? profile.transportContract : (base?.transportContract ?? ""),
+                        answerContract: profile.answerContract?.trim() ? profile.answerContract : (base?.answerContract ?? ""),
+                        compactPrompt: profile.compactPrompt?.trim() ? profile.compactPrompt : (base?.compactPrompt ?? ""),
+                        mcpInstructions: profile.mcpInstructions?.trim() ? profile.mcpInstructions : (base?.mcpInstructions ?? ""),
                       });
                     }}
                   >
@@ -3230,12 +3323,24 @@ function PromptProfilesSection({
             <select
               disabled={busy}
               onChange={(event) => {
+                const prevBase = editing.baseProfile;
                 const nextBase = event.target.value as BuiltInPromptProfileId;
+                const prevDefaults = baseDefaults?.[prevBase];
                 const nextDefaults = baseDefaults?.[nextBase];
                 const shouldSyncSlim = isNew || !slimFlagsDirty;
+                const updatedFields: Partial<Record<PromptOverrideField, string>> = {};
+                if (prevDefaults && nextDefaults) {
+                  for (const field of PROMPT_OVERRIDE_FIELDS) {
+                    const currentVal = (editing[field] ?? "").trim();
+                    if (!currentVal || currentVal === prevDefaults[field].trim()) {
+                      updatedFields[field] = nextDefaults[field];
+                    }
+                  }
+                }
                 setEditing({
                   ...editing,
                   baseProfile: nextBase,
+                  ...updatedFields,
                   ...(shouldSyncSlim
                     ? {
                         slimResumePrompt: nextDefaults?.slimResumePrompt ?? nextBase === "compact",
@@ -3250,6 +3355,98 @@ function PromptProfilesSection({
               <option value="compact">compact</option>
             </select>
           </label>
+          <div className="prompt-profile-field">
+            <span>{copy.promptProfileContextPreset}</span>
+            <select
+              aria-label={copy.promptProfileContextPreset}
+              disabled={busy}
+              onChange={(event) => {
+                const nextPreset = event.target.value as PromptProfileContextPreset;
+                if (nextPreset === "custom") {
+                  const cw = typeof editing.contextWindow === "number" ? editing.contextWindow : 123_000;
+                  const maxAc = cw - PROMPT_AUTO_COMPACT_HEADROOM;
+                  const ac = typeof editing.autoCompactTokenLimit === "number"
+                    && editing.autoCompactTokenLimit >= PROMPT_AUTO_COMPACT_MIN
+                    && editing.autoCompactTokenLimit <= maxAc
+                    ? editing.autoCompactTokenLimit
+                    : Math.floor(cw * 0.85);
+                  setEditing({
+                    ...editing,
+                    contextPreset: "custom",
+                    contextWindow: cw,
+                    autoCompactTokenLimit: ac,
+                  });
+                } else {
+                  setEditing({
+                    ...editing,
+                    contextPreset: nextPreset,
+                    contextWindow: undefined,
+                    autoCompactTokenLimit: undefined,
+                  });
+                }
+              }}
+              value={editing.contextPreset ?? "inherit"}
+            >
+              <option value="inherit">{copy.promptProfileContextInherit}</option>
+              <option value="instant">{copy.promptProfileContextInstant}</option>
+              <option value="thinking">{copy.promptProfileContextThinking}</option>
+              <option value="pro">{copy.promptProfileContextPro}</option>
+              <option value="custom">{copy.promptProfileContextCustom}</option>
+            </select>
+            <small className="prompt-profile-hint">{copy.promptProfileContextPresetHint}</small>
+          </div>
+          {(editing.contextPreset ?? "inherit") === "custom" ? (
+            <div className="prompt-profile-context-grid">
+              <label className="prompt-profile-field">
+                <span>{copy.promptProfileContextWindow}</span>
+                <input
+                  disabled={busy}
+                  max={PROMPT_CONTEXT_WINDOW_MAX}
+                  min={PROMPT_CONTEXT_WINDOW_MIN}
+                  onChange={(event) => {
+                    const raw = event.target.value;
+                    const parsed = raw === "" ? undefined : Number.parseInt(raw, 10);
+                    setEditing({
+                      ...editing,
+                      contextWindow: Number.isNaN(parsed) ? undefined : parsed,
+                    });
+                  }}
+                  step={1000}
+                  type="number"
+                  value={editing.contextWindow ?? ""}
+                />
+                <small className="prompt-profile-hint">{copy.promptProfileContextWindowHint}</small>
+              </label>
+              <label className="prompt-profile-field">
+                <span>{copy.promptProfileAutoCompactLimit}</span>
+                <input
+                  disabled={busy}
+                  max={Math.max(PROMPT_AUTO_COMPACT_MIN, (editing.contextWindow ?? 123_000) - PROMPT_AUTO_COMPACT_HEADROOM)}
+                  min={PROMPT_AUTO_COMPACT_MIN}
+                  onChange={(event) => {
+                    const raw = event.target.value;
+                    const parsed = raw === "" ? undefined : Number.parseInt(raw, 10);
+                    setEditing({
+                      ...editing,
+                      autoCompactTokenLimit: Number.isNaN(parsed) ? undefined : parsed,
+                    });
+                  }}
+                  step={1000}
+                  type="number"
+                  value={editing.autoCompactTokenLimit ?? ""}
+                />
+                <small className="prompt-profile-hint">
+                  {copy.promptProfileAutoCompactLimitHint.replace(
+                    "{max}",
+                    () => Math.max(
+                      PROMPT_AUTO_COMPACT_MIN,
+                      (editing.contextWindow ?? 123_000) - PROMPT_AUTO_COMPACT_HEADROOM,
+                    ).toLocaleString(),
+                  )}
+                </small>
+              </label>
+            </div>
+          ) : null}
           <div className="prompt-profile-checkbox-group">
             <label className="prompt-profile-checkbox">
               <input
@@ -3300,61 +3497,53 @@ function PromptProfilesSection({
               {copy.promptProfileResetToBase}
             </SecondaryButton>
           </div>
-          <label className="prompt-profile-field">
-            <span>{copy.promptProfileSharedContract}</span>
-            <textarea
-              disabled={busy}
-              onChange={(event) => setEditing({ ...editing, sharedContract: event.target.value })}
-              placeholder={editingBaseDefaults?.sharedContract ?? ""}
-              rows={3}
-              value={editing.sharedContract ?? ""}
-            />
-          </label>
-          <label className="prompt-profile-field">
-            <span>{copy.promptProfileTransportContract}</span>
-            <textarea
-              disabled={busy}
-              onChange={(event) => setEditing({ ...editing, transportContract: event.target.value })}
-              placeholder={editingBaseDefaults?.transportContract ?? ""}
-              rows={3}
-              value={editing.transportContract ?? ""}
-            />
-          </label>
-          <label className="prompt-profile-field">
-            <span>{copy.promptProfileAnswerContract}</span>
-            <textarea
-              disabled={busy}
-              onChange={(event) => setEditing({ ...editing, answerContract: event.target.value })}
-              placeholder={editingBaseDefaults?.answerContract ?? ""}
-              rows={2}
-              value={editing.answerContract ?? ""}
-            />
-          </label>
-          <label className="prompt-profile-field">
-            <span>{copy.promptProfileCompactPrompt}</span>
-            <textarea
-              disabled={busy}
-              onChange={(event) => setEditing({ ...editing, compactPrompt: event.target.value })}
-              placeholder={editingBaseDefaults?.compactPrompt ?? ""}
-              rows={3}
-              value={editing.compactPrompt ?? ""}
-            />
-          </label>
-          <label className="prompt-profile-field">
-            <span>{copy.promptProfileMcpInstructions}</span>
-            <textarea
-              disabled={busy}
-              onChange={(event) => setEditing({ ...editing, mcpInstructions: event.target.value })}
-              placeholder={editingBaseDefaults?.mcpInstructions ?? ""}
-              rows={2}
-              value={editing.mcpInstructions ?? ""}
-            />
-          </label>
+          {(
+            [
+              { key: "sharedContract" as const, label: copy.promptProfileSharedContract, rows: 3 },
+              { key: "transportContract" as const, label: copy.promptProfileTransportContract, rows: 3 },
+              { key: "answerContract" as const, label: copy.promptProfileAnswerContract, rows: 2 },
+              { key: "compactPrompt" as const, label: copy.promptProfileCompactPrompt, rows: 3 },
+              { key: "mcpInstructions" as const, label: copy.promptProfileMcpInstructions, rows: 2 },
+            ] as const
+          ).map(({ key, label, rows }) => {
+            const baseText = editingBaseDefaults?.[key] ?? "";
+            const currentText = editing[key] ?? "";
+            const isOverridden = currentText.trim().length > 0 && currentText.trim() !== baseText.trim();
+            return (
+              <div className="prompt-profile-field" key={key}>
+                <div className="prompt-profile-field-header">
+                  <span>{label}</span>
+                  <div className="prompt-profile-field-status">
+                    <span className={`prompt-expert-badge${isOverridden ? " is-overridden" : ""}`}>
+                      {isOverridden ? copy.promptProfileFieldCustomOverride : copy.promptProfileExpertInherited}
+                    </span>
+                    {isOverridden ? (
+                      <button
+                        className="prompt-profile-field-reset"
+                        disabled={busy || !editingBaseDefaults}
+                        onClick={() => setEditing({ ...editing, [key]: baseText })}
+                        type="button"
+                      >
+                        {copy.promptProfileResetToBase}
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+                <textarea
+                  aria-label={label}
+                  disabled={busy}
+                  onChange={(event) => setEditing({ ...editing, [key]: event.target.value })}
+                  rows={rows}
+                  value={currentText}
+                />
+              </div>
+            );
+          })}
           <div className="manual-turn-actions">
             <SecondaryButton disabled={busy} onClick={() => { setEditing(null); setIsNew(false); setSlimFlagsDirty(false); }}>
               {copy.cancelPromptProfileEdit}
             </SecondaryButton>
-            <PrimaryButton disabled={busy || !editing.id} onClick={() => void saveDraft()}>
+            <PrimaryButton disabled={busy || !editing.id || !isCustomContextValid(editing)} onClick={() => void saveDraft()}>
               {copy.savePromptProfile}
             </PrimaryButton>
           </div>

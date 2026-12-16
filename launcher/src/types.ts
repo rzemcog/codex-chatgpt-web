@@ -34,6 +34,7 @@ export interface ManualAlertState {
 }
 
 export type BuiltInPromptProfileId = "standard" | "compact";
+export type PromptProfileContextPreset = "inherit" | "instant" | "thinking" | "pro" | "custom";
 
 export interface PromptProfile {
   id: string;
@@ -42,6 +43,9 @@ export interface PromptProfile {
   exposeAsModel: boolean;
   slimResumePrompt: boolean;
   slimCompactionPrompt: boolean;
+  contextPreset?: PromptProfileContextPreset;
+  contextWindow?: number;
+  autoCompactTokenLimit?: number;
   sharedContract?: string;
   transportContract?: string;
   answerContract?: string;

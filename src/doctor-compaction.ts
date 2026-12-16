@@ -30,7 +30,8 @@ export function inspectCodexCompaction(config: AppConfig, configPath: string): D
     const selected = available.find(route => route.slug === settings.model);
     const affected = (selected ? [selected] : available).flatMap(route => {
       const limits = resolveChatGptWebContextLimits(route.backendModel, route.adapterEffort, config,
-        route.interactionMode === "automatic" ? route.modelFamily : undefined);
+        route.interactionMode === "automatic" ? route.modelFamily : undefined,
+        route.promptProfileId);
       const threshold = Math.min(limits.autoCompactTokenLimit, context ?? limits.contextWindow);
       return limit > threshold ? [`${route.slug}: ${threshold} tokens`] : [];
     });

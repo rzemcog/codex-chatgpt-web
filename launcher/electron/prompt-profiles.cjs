@@ -5,6 +5,17 @@ const { writePrivateFileAtomic } = require("./atomic-file.cjs");
 const PROMPT_PROFILE_ID_PATTERN = /^[a-z0-9-]+$/;
 const PROMPT_PROFILE_ID_MAX_LENGTH = 64;
 
+const PROMPT_PROFILE_CONTEXT_PRESETS = Object.freeze(["inherit", "instant", "thinking", "pro", "custom"]);
+const PROMPT_PROFILE_CONTEXT_WINDOW_MIN = 16_000;
+const PROMPT_PROFILE_CONTEXT_WINDOW_MAX = 1_050_000;
+const PROMPT_PROFILE_AUTO_COMPACT_MIN = 8_000;
+const PROMPT_PROFILE_AUTO_COMPACT_HEADROOM = 1_000;
+const PROMPT_PROFILE_CONTEXT_PRESET_LIMITS = Object.freeze({
+  instant: Object.freeze({ contextWindow: 41_000, autoCompactTokenLimit: 32_000 }),
+  thinking: Object.freeze({ contextWindow: 90_000, autoCompactTokenLimit: 80_000 }),
+  pro: Object.freeze({ contextWindow: 336_579, autoCompactTokenLimit: 285_000 }),
+});
+
 const STANDARD_PROFILE = Object.freeze({
   id: "standard",
   name: "Standard",
@@ -119,6 +130,94 @@ function optionalNonEmptyString(value) {
   return value.trim().length > 0 ? value : undefined;
 }
 
+function defaultAutoCompactTokenLimit(contextWindow) {
+  return Math.max(
+    PROMPT_PROFILE_AUTO_COMPACT_MIN,
+    Math.min(
+      contextWindow - PROMPT_PROFILE_AUTO_COMPACT_HEADROOM,
+      Math.floor(contextWindow * 0.85),
+    ),
+  );
+}
+
+function normalizeContextFields(raw) {
+  const rawPreset = typeof raw.contextPreset === "string" ? raw.contextPreset : undefined;
+  if (rawPreset !== "instant" && rawPreset !== "thinking" && rawPreset !== "pro" && rawPreset !== "custom") {
+    return {};
+  }
+  if (rawPreset !== "custom") {
+    return { contextPreset: rawPreset };
+  }
+  const cw = raw.contextWindow;
+  if (
+    typeof cw !== "number"
+    || !Number.isSafeInteger(cw)
+    || cw < PROMPT_PROFILE_CONTEXT_WINDOW_MIN
+    || cw > PROMPT_PROFILE_CONTEXT_WINDOW_MAX
+  ) {
+    return {};
+  }
+  const ac = raw.autoCompactTokenLimit;
+  const maxAc = cw - PROMPT_PROFILE_AUTO_COMPACT_HEADROOM;
+  const resolvedAc = typeof ac === "number"
+    && Number.isSafeInteger(ac)
+    && ac >= PROMPT_PROFILE_AUTO_COMPACT_MIN
+    && ac <= maxAc
+    ? ac
+    : defaultAutoCompactTokenLimit(cw);
+  return {
+    contextPreset: "custom",
+    contextWindow: cw,
+    autoCompactTokenLimit: resolvedAc,
+  };
+}
+
+function validateContextFieldsInput(input) {
+  const rawPreset = input.contextPreset;
+  if (rawPreset === undefined || rawPreset === null || rawPreset === "" || rawPreset === "inherit") {
+    return {};
+  }
+  if (typeof rawPreset !== "string" || !PROMPT_PROFILE_CONTEXT_PRESETS.includes(rawPreset)) {
+    throw new Error(`Invalid contextPreset: ${String(rawPreset)}`);
+  }
+  if (rawPreset !== "custom") {
+    return { contextPreset: rawPreset };
+  }
+  const cw = input.contextWindow;
+  if (
+    typeof cw !== "number"
+    || !Number.isSafeInteger(cw)
+    || cw < PROMPT_PROFILE_CONTEXT_WINDOW_MIN
+    || cw > PROMPT_PROFILE_CONTEXT_WINDOW_MAX
+  ) {
+    throw new Error(
+      `Custom contextWindow must be an integer between ${PROMPT_PROFILE_CONTEXT_WINDOW_MIN} and ${PROMPT_PROFILE_CONTEXT_WINDOW_MAX}`,
+    );
+  }
+  const maxAc = cw - PROMPT_PROFILE_AUTO_COMPACT_HEADROOM;
+  const rawAc = input.autoCompactTokenLimit;
+  let ac;
+  if (rawAc === undefined || rawAc === null || rawAc === "") {
+    ac = defaultAutoCompactTokenLimit(cw);
+  } else if (
+    typeof rawAc !== "number"
+    || !Number.isSafeInteger(rawAc)
+    || rawAc < PROMPT_PROFILE_AUTO_COMPACT_MIN
+    || rawAc > maxAc
+  ) {
+    throw new Error(
+      `Custom autoCompactTokenLimit must be an integer between ${PROMPT_PROFILE_AUTO_COMPACT_MIN} and ${maxAc}`,
+    );
+  } else {
+    ac = rawAc;
+  }
+  return {
+    contextPreset: "custom",
+    contextWindow: cw,
+    autoCompactTokenLimit: ac,
+  };
+}
+
 function normalizeCustomProfile(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   if (typeof raw.id !== "string" || !PROMPT_PROFILE_ID_PATTERN.test(raw.id) || raw.id.length > PROMPT_PROFILE_ID_MAX_LENGTH) {
@@ -134,6 +233,7 @@ function normalizeCustomProfile(raw) {
     exposeAsModel: raw.exposeAsModel !== false,
     slimResumePrompt: typeof raw.slimResumePrompt === "boolean" ? raw.slimResumePrompt : baseProfile === "compact",
     slimCompactionPrompt: typeof raw.slimCompactionPrompt === "boolean" ? raw.slimCompactionPrompt : baseProfile === "compact",
+    ...normalizeContextFields(raw),
   };
   for (const field of ["sharedContract", "transportContract", "answerContract", "compactPrompt", "mcpInstructions"]) {
     const val = optionalNonEmptyString(raw[field]);
@@ -203,6 +303,7 @@ function validateCustomProfileInput(input) {
     exposeAsModel: input.exposeAsModel !== false,
     slimResumePrompt: typeof input.slimResumePrompt === "boolean" ? input.slimResumePrompt : baseProfile === "compact",
     slimCompactionPrompt: typeof input.slimCompactionPrompt === "boolean" ? input.slimCompactionPrompt : baseProfile === "compact",
+    ...validateContextFieldsInput(input),
   };
   for (const field of ["sharedContract", "transportContract", "answerContract", "compactPrompt", "mcpInstructions"]) {
     const val = optionalNonEmptyString(input[field]);
@@ -217,9 +318,15 @@ function saveCustomPromptProfile(coreHome, input) {
   const nextProfile = validateCustomProfileInput(input);
   const existingIndex = stored.profiles.findIndex(item => item.id === nextProfile.id);
   const existing = existingIndex >= 0 ? stored.profiles[existingIndex] : undefined;
+  const contextChanged = existing
+    ? (existing.contextPreset ?? "inherit") !== (nextProfile.contextPreset ?? "inherit")
+      || existing.contextWindow !== nextProfile.contextWindow
+      || existing.autoCompactTokenLimit !== nextProfile.autoCompactTokenLimit
+    : false;
   const catalogChanged = existing
     ? existing.exposeAsModel !== nextProfile.exposeAsModel
-      || (nextProfile.exposeAsModel && existing.name !== nextProfile.name)
+      || (nextProfile.exposeAsModel && (existing.name !== nextProfile.name || contextChanged))
+      || (stored.defaultProfileId === nextProfile.id && contextChanged)
     : nextProfile.exposeAsModel;
   const nextProfiles = [...stored.profiles];
   if (existingIndex >= 0) nextProfiles[existingIndex] = nextProfile;
@@ -273,7 +380,14 @@ module.exports = {
   BASE_PROFILE_DEFAULTS,
   BUILT_IN_PROFILES,
   COMPACT_PROFILE,
+  PROMPT_PROFILE_AUTO_COMPACT_HEADROOM,
+  PROMPT_PROFILE_AUTO_COMPACT_MIN,
+  PROMPT_PROFILE_CONTEXT_PRESETS,
+  PROMPT_PROFILE_CONTEXT_PRESET_LIMITS,
+  PROMPT_PROFILE_CONTEXT_WINDOW_MAX,
+  PROMPT_PROFILE_CONTEXT_WINDOW_MIN,
   STANDARD_PROFILE,
+  defaultAutoCompactTokenLimit,
   deleteCustomPromptProfile,
   getPromptProfilesFilePath,
   loadPromptProfilesSnapshot,

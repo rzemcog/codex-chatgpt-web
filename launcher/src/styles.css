@@ -3303,6 +3303,43 @@ code {
   font-size: var(--text-xs);
   color: var(--color-text-secondary);
 }
+.prompt-profile-field-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.prompt-profile-field-header > span {
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+}
+.prompt-profile-field-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.prompt-profile-field-reset {
+  padding: 1px 6px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+.prompt-profile-field-reset:hover:not(:disabled) {
+  color: var(--color-text-primary);
+  border-color: var(--color-text-secondary);
+}
+.prompt-profile-field-reset:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.prompt-profile-context-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
 .prompt-profile-field input,
 .prompt-profile-field select,
 .prompt-profile-field textarea {

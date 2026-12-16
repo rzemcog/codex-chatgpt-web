@@ -6,6 +6,11 @@ const path = require("node:path");
 const {
   BASE_PROFILE_DEFAULTS,
   COMPACT_PROFILE,
+  PROMPT_PROFILE_AUTO_COMPACT_HEADROOM,
+  PROMPT_PROFILE_AUTO_COMPACT_MIN,
+  PROMPT_PROFILE_CONTEXT_PRESET_LIMITS,
+  PROMPT_PROFILE_CONTEXT_WINDOW_MAX,
+  PROMPT_PROFILE_CONTEXT_WINDOW_MIN,
   STANDARD_PROFILE,
   deleteCustomPromptProfile,
   loadPromptProfilesSnapshot,
@@ -116,10 +121,80 @@ test("prompt profiles IPC channels and Settings UI are wired across preload, mai
   assert.match(appSource, /promptProfileShowExpertView/);
   assert.match(appSource, /promptProfileFillFromBase/);
   assert.match(appSource, /promptProfileResetToBase/);
+  assert.match(appSource, /promptProfileFieldCustomOverride/);
+  assert.match(appSource, /promptProfileContextPreset/);
+  assert.match(appSource, /PROMPT_OVERRIDE_FIELDS/);
   assert.match(appSource, /slimFlagsDirty/);
   assert.match(appSource, /listPromptProfiles/);
   assert.match(appSource, /savePromptProfile/);
   assert.match(appSource, /deletePromptProfile/);
   assert.match(appSource, /setDefaultPromptProfile/);
   assert.equal((i18nSource.match(/promptProfiles:/g) || []).length, 5);
+  assert.equal((i18nSource.match(/promptProfileContextPreset:/g) || []).length, 5);
+  assert.equal((i18nSource.match(/promptProfileFieldCustomOverride:/g) || []).length, 5);
+});
+
+test("prompt-profiles store validates and persists context presets and custom bounds", () => {
+  const coreHome = makeTempCoreHome();
+  try {
+    assert.deepEqual(PROMPT_PROFILE_CONTEXT_PRESET_LIMITS.instant, { contextWindow: 41_000, autoCompactTokenLimit: 32_000 });
+    assert.deepEqual(PROMPT_PROFILE_CONTEXT_PRESET_LIMITS.thinking, { contextWindow: 90_000, autoCompactTokenLimit: 80_000 });
+    assert.deepEqual(PROMPT_PROFILE_CONTEXT_PRESET_LIMITS.pro, { contextWindow: 336_579, autoCompactTokenLimit: 285_000 });
+    assert.equal(PROMPT_PROFILE_CONTEXT_WINDOW_MIN, 16_000);
+    assert.equal(PROMPT_PROFILE_CONTEXT_WINDOW_MAX, 1_050_000);
+    assert.equal(PROMPT_PROFILE_AUTO_COMPACT_MIN, 8_000);
+    assert.equal(PROMPT_PROFILE_AUTO_COMPACT_HEADROOM, 1_000);
+
+    const instantSaved = saveCustomPromptProfile(coreHome, {
+      id: "instant-ops",
+      name: "Instant Ops",
+      baseProfile: "compact",
+      exposeAsModel: true,
+      contextPreset: "instant",
+    });
+    const instantProfile = instantSaved.snapshot.profiles.find(p => p.id === "instant-ops");
+    assert.equal(instantProfile.contextPreset, "instant");
+    assert.equal(instantProfile.contextWindow, undefined);
+
+    const customSaved = saveCustomPromptProfile(coreHome, {
+      id: "instant-ops",
+      name: "Instant Ops",
+      baseProfile: "compact",
+      exposeAsModel: true,
+      contextPreset: "custom",
+      contextWindow: 200_000,
+    });
+    assert.equal(customSaved.catalogChanged, true);
+    const customProfile = customSaved.snapshot.profiles.find(p => p.id === "instant-ops");
+    assert.equal(customProfile.contextPreset, "custom");
+    assert.equal(customProfile.contextWindow, 200_000);
+    assert.equal(customProfile.autoCompactTokenLimit, 170_000);
+
+    const inheritSaved = saveCustomPromptProfile(coreHome, {
+      id: "instant-ops",
+      name: "Instant Ops",
+      baseProfile: "compact",
+      exposeAsModel: true,
+      contextPreset: "inherit",
+    });
+    assert.equal(inheritSaved.catalogChanged, true);
+    const inheritProfile = inheritSaved.snapshot.profiles.find(p => p.id === "instant-ops");
+    assert.equal(inheritProfile.contextPreset, undefined);
+
+    assert.throws(() => saveCustomPromptProfile(coreHome, {
+      id: "bad-cw-low",
+      name: "Bad",
+      contextPreset: "custom",
+      contextWindow: 10_000,
+    }), /16000/);
+    assert.throws(() => saveCustomPromptProfile(coreHome, {
+      id: "bad-ac-high",
+      name: "Bad",
+      contextPreset: "custom",
+      contextWindow: 50_000,
+      autoCompactTokenLimit: 49_500,
+    }), /49000/);
+  } finally {
+    fs.rmSync(coreHome, { recursive: true, force: true });
+  }
 });

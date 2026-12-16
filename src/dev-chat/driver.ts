@@ -592,6 +592,7 @@ export class DevChatDriver {
     const limits = resolveChatGptWebContextLimits(
       route.backendModel, route.adapterEffort, this.config,
       route.interactionMode === "automatic" ? route.modelFamily : undefined,
+      route.promptProfileId,
     );
     const autoCompactTokenLimit = limits.autoCompactTokenLimit;
     const contextWindow = limits.contextWindow;

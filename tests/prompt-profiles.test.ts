@@ -16,9 +16,20 @@ import {
 } from "../src/adapters/chatgpt-web/prompt-profiles";
 import {
   availableChatGptWebModelRoutes,
+  CHATGPT_WEB_INSTANT_AUTO_COMPACT_TOKEN_LIMIT,
+  CHATGPT_WEB_INSTANT_CONTEXT_WINDOW,
+  CHATGPT_WEB_MEDIUM_HIGH_AUTO_COMPACT_TOKEN_LIMIT,
+  CHATGPT_WEB_MEDIUM_HIGH_CONTEXT_WINDOW,
+  CHATGPT_WEB_ZERO_RISK_AUTO_COMPACT_TOKEN_LIMIT,
+  CHATGPT_WEB_ZERO_RISK_BACKEND_MODEL,
+  CHATGPT_WEB_ZERO_RISK_CONTEXT_WINDOW,
+  CHATGPT_WEB_ZERO_RISK_PRO_AUTO_COMPACT_TOKEN_LIMIT,
+  CHATGPT_WEB_ZERO_RISK_PRO_CONTEXT_WINDOW,
   requireChatGptWebModelRoute,
+  resolveChatGptWebContextLimits,
 } from "../src/chatgpt-web-models";
 import { defaultConfig } from "../src/config";
+import { augmentNativeModelCatalog } from "../src/model-catalog";
 import { COMPACT_PROMPT, resolveCompactPrompt } from "../src/responses/compaction";
 import { routeChatGptWebRequest } from "../src/server";
 import type { CodexParsedRequest } from "../src/types";
@@ -203,5 +214,150 @@ describe("prompt profiles", () => {
     const deletedRoute = requireChatGptWebModelRoute("chatgpt-web/zero-risk/deleted-slug", manualConfig);
     expect(deletedRoute.promptProfileId).toBe("standard");
     expect(deletedRoute.backendModel).toBe("chatgpt-web-zero-risk");
+  });
+
+  test("resolves context presets and custom limits for Zero Risk routes and /v1/models", () => {
+    createTempHome();
+    savePromptProfilesConfig({
+      version: 1,
+      defaultProfileId: "instant-default",
+      profiles: [
+        {
+          id: "instant-default",
+          name: "Instant Default",
+          baseProfile: "compact",
+          exposeAsModel: true,
+          slimResumePrompt: true,
+          slimCompactionPrompt: true,
+          contextPreset: "instant",
+        },
+        {
+          id: "thinking-route",
+          name: "Thinking Route",
+          baseProfile: "compact",
+          exposeAsModel: true,
+          slimResumePrompt: true,
+          slimCompactionPrompt: true,
+          contextPreset: "thinking",
+        },
+        {
+          id: "pro-route",
+          name: "Pro Route",
+          baseProfile: "standard",
+          exposeAsModel: true,
+          slimResumePrompt: false,
+          slimCompactionPrompt: false,
+          contextPreset: "pro",
+        },
+        {
+          id: "custom-route",
+          name: "Custom Route",
+          baseProfile: "compact",
+          exposeAsModel: true,
+          slimResumePrompt: true,
+          slimCompactionPrompt: true,
+          contextPreset: "custom",
+          contextWindow: 200_000,
+          autoCompactTokenLimit: 175_000,
+        },
+        {
+          id: "custom-default-ac",
+          name: "Custom Default AC",
+          baseProfile: "compact",
+          exposeAsModel: true,
+          slimResumePrompt: true,
+          slimCompactionPrompt: true,
+          contextPreset: "custom",
+          contextWindow: 100_000,
+        },
+        {
+          id: "inherit-route",
+          name: "Inherit Route",
+          baseProfile: "compact",
+          exposeAsModel: true,
+          slimResumePrompt: true,
+          slimCompactionPrompt: true,
+        },
+      ],
+    });
+
+    const manualConfig = {
+      ...defaultConfig(),
+      browserInteractionMode: "manual" as const,
+      experimentalBiggerContext: false,
+    };
+
+    // Default chatgpt-web/zero-risk route uses active default profile's preset ("instant")
+    expect(resolveChatGptWebContextLimits(CHATGPT_WEB_ZERO_RISK_BACKEND_MODEL, "low", manualConfig)).toEqual({
+      contextWindow: CHATGPT_WEB_INSTANT_CONTEXT_WINDOW,
+      autoCompactTokenLimit: CHATGPT_WEB_INSTANT_AUTO_COMPACT_TOKEN_LIMIT,
+      effectiveContextWindowPercent: Math.round((CHATGPT_WEB_INSTANT_AUTO_COMPACT_TOKEN_LIMIT / CHATGPT_WEB_INSTANT_CONTEXT_WINDOW) * 100),
+    });
+    expect(resolveChatGptWebContextLimits(CHATGPT_WEB_ZERO_RISK_BACKEND_MODEL, "low", manualConfig, undefined, "thinking-route")).toEqual({
+      contextWindow: CHATGPT_WEB_MEDIUM_HIGH_CONTEXT_WINDOW,
+      autoCompactTokenLimit: CHATGPT_WEB_MEDIUM_HIGH_AUTO_COMPACT_TOKEN_LIMIT,
+      effectiveContextWindowPercent: Math.round((CHATGPT_WEB_MEDIUM_HIGH_AUTO_COMPACT_TOKEN_LIMIT / CHATGPT_WEB_MEDIUM_HIGH_CONTEXT_WINDOW) * 100),
+    });
+    expect(resolveChatGptWebContextLimits(CHATGPT_WEB_ZERO_RISK_BACKEND_MODEL, "low", manualConfig, undefined, "pro-route")).toEqual({
+      contextWindow: CHATGPT_WEB_ZERO_RISK_PRO_CONTEXT_WINDOW,
+      autoCompactTokenLimit: CHATGPT_WEB_ZERO_RISK_PRO_AUTO_COMPACT_TOKEN_LIMIT,
+      effectiveContextWindowPercent: Math.round((CHATGPT_WEB_ZERO_RISK_PRO_AUTO_COMPACT_TOKEN_LIMIT / CHATGPT_WEB_ZERO_RISK_PRO_CONTEXT_WINDOW) * 100),
+    });
+    expect(resolveChatGptWebContextLimits(CHATGPT_WEB_ZERO_RISK_BACKEND_MODEL, "low", manualConfig, undefined, "custom-route")).toEqual({
+      contextWindow: 200_000,
+      autoCompactTokenLimit: 175_000,
+      effectiveContextWindowPercent: 88,
+    });
+    expect(resolveChatGptWebContextLimits(CHATGPT_WEB_ZERO_RISK_BACKEND_MODEL, "low", manualConfig, undefined, "custom-default-ac")).toEqual({
+      contextWindow: 100_000,
+      autoCompactTokenLimit: 85_000,
+      effectiveContextWindowPercent: 85,
+    });
+    expect(resolveChatGptWebContextLimits(CHATGPT_WEB_ZERO_RISK_BACKEND_MODEL, "low", manualConfig, undefined, "inherit-route")).toEqual({
+      contextWindow: CHATGPT_WEB_ZERO_RISK_CONTEXT_WINDOW,
+      autoCompactTokenLimit: CHATGPT_WEB_ZERO_RISK_AUTO_COMPACT_TOKEN_LIMIT,
+      effectiveContextWindowPercent: Math.round((CHATGPT_WEB_ZERO_RISK_AUTO_COMPACT_TOKEN_LIMIT / CHATGPT_WEB_ZERO_RISK_CONTEXT_WINDOW) * 100),
+    });
+
+    const catalog = augmentNativeModelCatalog({
+      models: [{
+        slug: "gpt-5.4",
+        display_name: "GPT-5.4",
+        visibility: "list",
+        supported_in_api: true,
+        default_reasoning_level: "medium",
+        supported_reasoning_levels: [{ effort: "medium", description: "Medium" }],
+        multi_agent_version: "v2",
+      }],
+    }, manualConfig) as { models: Array<Record<string, unknown>> };
+    const bySlug = new Map(catalog.models.map(m => [m.slug as string, m]));
+    expect(bySlug.get("chatgpt-web/zero-risk")?.context_window).toBe(CHATGPT_WEB_INSTANT_CONTEXT_WINDOW);
+    expect(bySlug.get("chatgpt-web/zero-risk")?.auto_compact_token_limit).toBe(CHATGPT_WEB_INSTANT_AUTO_COMPACT_TOKEN_LIMIT);
+    expect(bySlug.get("chatgpt-web/zero-risk/custom-route")?.context_window).toBe(200_000);
+    expect(bySlug.get("chatgpt-web/zero-risk/custom-route")?.auto_compact_token_limit).toBe(175_000);
+    expect(bySlug.get("chatgpt-web/zero-risk/inherit-route")?.context_window).toBe(CHATGPT_WEB_ZERO_RISK_CONTEXT_WINDOW);
+  });
+
+  test("falls back safely when custom context limits on disk are out of bounds", () => {
+    createTempHome();
+    savePromptProfilesConfig({
+      version: 1,
+      defaultProfileId: "standard",
+      profiles: [{
+        id: "bad-custom",
+        name: "Bad Custom",
+        baseProfile: "compact",
+        exposeAsModel: true,
+        slimResumePrompt: true,
+        slimCompactionPrompt: true,
+        contextPreset: "custom",
+        contextWindow: 500,
+        autoCompactTokenLimit: 400,
+      }],
+    });
+    const resolved = resolvePromptProfile("bad-custom");
+    expect(resolved.contextPreset).toBeUndefined();
+    expect(resolved.contextWindow).toBeUndefined();
+    expect(resolved.autoCompactTokenLimit).toBeUndefined();
   });
 });

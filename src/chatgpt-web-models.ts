@@ -1,6 +1,12 @@
 import {
+  defaultAutoCompactTokenLimit,
   listExposedModelPromptProfiles,
+  PROMPT_PROFILE_AUTO_COMPACT_HEADROOM,
+  PROMPT_PROFILE_AUTO_COMPACT_MIN,
+  PROMPT_PROFILE_CONTEXT_WINDOW_MAX,
+  PROMPT_PROFILE_CONTEXT_WINDOW_MIN,
   PROMPT_PROFILE_ID_PATTERN,
+  resolveActivePromptProfile,
   resolvePromptProfile,
   type PromptProfile,
 } from "./adapters/chatgpt-web/prompt-profiles";
@@ -160,12 +166,56 @@ function contextLimits(
   };
 }
 
+export const CHATGPT_WEB_ZERO_RISK_CONTEXT_PRESETS = {
+  instant: {
+    contextWindow: CHATGPT_WEB_INSTANT_CONTEXT_WINDOW,
+    autoCompactTokenLimit: CHATGPT_WEB_INSTANT_AUTO_COMPACT_TOKEN_LIMIT,
+  },
+  thinking: {
+    contextWindow: CHATGPT_WEB_MEDIUM_HIGH_CONTEXT_WINDOW,
+    autoCompactTokenLimit: CHATGPT_WEB_MEDIUM_HIGH_AUTO_COMPACT_TOKEN_LIMIT,
+  },
+  pro: {
+    contextWindow: CHATGPT_WEB_ZERO_RISK_PRO_CONTEXT_WINDOW,
+    autoCompactTokenLimit: CHATGPT_WEB_ZERO_RISK_PRO_AUTO_COMPACT_TOKEN_LIMIT,
+  },
+} as const;
+
+function resolveZeroRiskProfileContextLimits(
+  profile: PromptProfile,
+): ChatGptWebContextLimits | undefined {
+  const preset = profile.contextPreset;
+  if (!preset || preset === "inherit") return undefined;
+  if (preset === "instant" || preset === "thinking" || preset === "pro") {
+    const limits = CHATGPT_WEB_ZERO_RISK_CONTEXT_PRESETS[preset];
+    return contextLimits(limits.contextWindow, limits.autoCompactTokenLimit);
+  }
+  const cw = profile.contextWindow;
+  if (
+    typeof cw !== "number"
+    || !Number.isSafeInteger(cw)
+    || cw < PROMPT_PROFILE_CONTEXT_WINDOW_MIN
+    || cw > PROMPT_PROFILE_CONTEXT_WINDOW_MAX
+  ) {
+    return undefined;
+  }
+  const maxAc = cw - PROMPT_PROFILE_AUTO_COMPACT_HEADROOM;
+  const ac = typeof profile.autoCompactTokenLimit === "number"
+    && Number.isSafeInteger(profile.autoCompactTokenLimit)
+    && profile.autoCompactTokenLimit >= PROMPT_PROFILE_AUTO_COMPACT_MIN
+    && profile.autoCompactTokenLimit <= maxAc
+    ? profile.autoCompactTokenLimit
+    : defaultAutoCompactTokenLimit(cw);
+  return contextLimits(cw, ac);
+}
+
 /** Resolve the product limit for the selected visible ChatGPT mode. */
 export function resolveChatGptWebContextLimits(
   backendModel: ChatGptWebBackendModel,
   effort: ChatGptWebAdapterEffort,
   capabilities: ChatGptWebAccountCapabilities,
   modelFamily?: ChatGptWebModelFamily,
+  promptProfileId?: string,
 ): ChatGptWebContextLimits {
   if (isChatGptWebZeroRiskBackendModel(backendModel)) {
     if (capabilities.experimentalBiggerContext) {
@@ -177,6 +227,11 @@ export function resolveChatGptWebContextLimits(
         CHATGPT_WEB_ZERO_RISK_PRO_AUTO_COMPACT_TOKEN_LIMIT,
       );
     }
+    const profile = promptProfileId
+      ? resolvePromptProfile(promptProfileId)
+      : resolveActivePromptProfile();
+    const profileLimits = resolveZeroRiskProfileContextLimits(profile);
+    if (profileLimits) return profileLimits;
     return contextLimits(
       CHATGPT_WEB_ZERO_RISK_CONTEXT_WINDOW,
       CHATGPT_WEB_ZERO_RISK_AUTO_COMPACT_TOKEN_LIMIT,
