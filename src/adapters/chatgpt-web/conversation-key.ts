@@ -100,6 +100,40 @@ function cleanUserPromptSnippet(raw: string): string {
   return collapsed.length > 40 ? `${collapsed.slice(0, 39).trimEnd()}…` : collapsed;
 }
 
+const CODEX_BOILERPLATE_XML_TAGS = [
+  "INSTRUCTIONS",
+  "environment_context",
+  "codex_internal_context",
+  "goal_context",
+] as const;
+
+function stripCodexBoilerplate(raw: string): string {
+  let text = raw.trimStart();
+  let changed = true;
+  while (changed && text) {
+    changed = false;
+    if (text.startsWith("# AGENTS.md instructions")) {
+      const closeIdx = text.indexOf("</INSTRUCTIONS>");
+      if (closeIdx < 0) return "";
+      text = text.slice(closeIdx + "</INSTRUCTIONS>".length).trimStart();
+      changed = true;
+      continue;
+    }
+    for (const tag of CODEX_BOILERPLATE_XML_TAGS) {
+      const openRe = new RegExp(`^<${tag}(?:\\s[^>]*)?>`);
+      if (openRe.test(text)) {
+        const closeTag = `</${tag}>`;
+        const closeIdx = text.indexOf(closeTag);
+        if (closeIdx < 0) return "";
+        text = text.slice(closeIdx + closeTag.length).trimStart();
+        changed = true;
+        break;
+      }
+    }
+  }
+  return text;
+}
+
 export function extractAutoTitleMeta(
   parsed: CodexParsedRequest,
   cwd?: string,
@@ -108,7 +142,9 @@ export function extractAutoTitleMeta(
   let prompt: string | undefined;
   for (const message of parsed.context.messages) {
     if (message.role !== "user" || isReadableCompactionSummaryText(message.content)) continue;
-    const cleaned = cleanUserPromptSnippet(codexContentText(message.content));
+    const stripped = stripCodexBoilerplate(codexContentText(message.content));
+    if (!stripped) continue;
+    const cleaned = cleanUserPromptSnippet(stripped);
     if (cleaned) {
       prompt = cleaned;
       break;

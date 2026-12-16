@@ -9,6 +9,7 @@ import {
   createChatGptWebAdapter,
   type ChatGptZeroRiskManualControl,
 } from "../src/adapters/chatgpt-web/index";
+import { extractAutoTitleMeta } from "../src/adapters/chatgpt-web/conversation-key";
 import { chatGptTurnSessions } from "../src/adapters/chatgpt-web/turn-execution";
 import { callTurnBroker, TurnBroker, type BrokerToolResult } from "../src/adapters/chatgpt-web/turn-broker";
 import { encodeCompactionSummary, SUMMARY_PREFIX } from "../src/responses/compaction";
@@ -598,4 +599,51 @@ test("closing the Zero Risk Launcher tab revokes the bound turn instead of waiti
     chatGptTurnSessions.clear();
     await broker.close();
   }
+});
+
+test("extractAutoTitleMeta skips Codex AGENTS.md, INSTRUCTIONS, and environment boilerplate", () => {
+  const base = request("turn_auto_title_boilerplate");
+  const parsed: CodexParsedRequest = {
+    ...base,
+    context: {
+      ...base.context,
+      messages: [
+        {
+          role: "user",
+          timestamp: 1,
+          content: "# AGENTS.md instructions for C:\\repo\n\n<INSTRUCTIONS>\nFollow rules.\n</INSTRUCTIONS>",
+        },
+        {
+          role: "user",
+          timestamp: 2,
+          content: "<environment_context>\n  <cwd>C:\\repo</cwd>\n</environment_context>",
+        },
+        {
+          role: "user",
+          timestamp: 3,
+          content: "<codex_internal_context mode=\"auto\">\n  internal\n</codex_internal_context>\n\n<goal_context>\n  goal\n</goal_context>\n\nFix login bug in auth handler",
+        },
+      ],
+    },
+  };
+  expect(extractAutoTitleMeta(parsed, "C:\\repo")).toEqual({
+    project: "repo",
+    prompt: "Fix login bug in auth handler",
+  });
+
+  const unclosedAgents: CodexParsedRequest = {
+    ...base,
+    context: {
+      ...base.context,
+      messages: [
+        { role: "user", timestamp: 1, content: "# AGENTS.md instructions for /workspace\n\nPlain text rules" },
+        { role: "user", timestamp: 2, content: "<INSTRUCTIONS>\nStandalone instructions\n</INSTRUCTIONS>" },
+        { role: "user", timestamp: 3, content: "Ship the release notes" },
+      ],
+    },
+  };
+  expect(extractAutoTitleMeta(unclosedAgents, "/workspace/my-app")).toEqual({
+    project: "my-app",
+    prompt: "Ship the release notes",
+  });
 });

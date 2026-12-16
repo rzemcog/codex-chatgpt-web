@@ -974,6 +974,14 @@ function BrowserSurface({
     editInputRef.current?.focus();
     editInputRef.current?.select();
   }, [editingTabId]);
+  useEffect(() => {
+    if (!editingTabId) return;
+    const tabs = browser?.tabs ?? [];
+    if (!tabs.some((tab) => tab.id === editingTabId)) {
+      cancelEditRef.current = true;
+      setEditingTabId(null);
+    }
+  }, [browser?.tabs, editingTabId]);
   const navigate = async (action: "back" | "forward" | "reload") => {
     try {
       await api!.navigateBrowser(action);
@@ -1030,7 +1038,10 @@ function BrowserSurface({
     try {
       await api!.renameBrowserTab(tabId, editingTitle);
     } catch (cause) {
-      setError(messageOf(cause));
+      const message = messageOf(cause);
+      if (!message.includes("Browser tab does not exist")) {
+        setError(message);
+      }
     }
   };
   const openPasskeyLogin = async () => {
@@ -2311,29 +2322,34 @@ function SettingsSurface({
           />
         </SettingRow>
         <SettingRow body={copy.tabTitleTemplateBody} label={copy.tabTitleTemplate}>
-          <input
-            aria-label={copy.tabTitleTemplate}
-            className="setting-text-input"
-            disabled={busy}
-            maxLength={120}
-            onBlur={() => {
-              const trimmed = tabTitleTemplate.trim().slice(0, 120).trim();
-              if (trimmed !== snapshot.state.tabTitleTemplate) {
-                void api!.setPreference("tabTitleTemplate", trimmed)
-                  .then(updateState)
-                  .catch((cause) => setError(messageOf(cause)));
-              }
-            }}
-            onChange={(event) => setTabTitleTemplate(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.currentTarget.blur();
-              }
-            }}
-            placeholder="{project}: {prompt}"
-            type="text"
-            value={tabTitleTemplate}
-          />
+          <div className="setting-input-stack">
+            <input
+              aria-label={copy.tabTitleTemplate}
+              className="setting-text-input"
+              disabled={busy}
+              maxLength={120}
+              onBlur={() => {
+                const trimmed = tabTitleTemplate.trim().slice(0, 120).trim();
+                if (trimmed !== snapshot.state.tabTitleTemplate) {
+                  void api!.setPreference("tabTitleTemplate", trimmed)
+                    .then(updateState)
+                    .catch((cause) => setError(messageOf(cause)));
+                }
+              }}
+              onChange={(event) => setTabTitleTemplate(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.currentTarget.blur();
+                }
+              }}
+              placeholder="{project}: {prompt}"
+              type="text"
+              value={tabTitleTemplate}
+            />
+            <span className="setting-input-preview">
+              {copy.tabTitleTemplatePreview.replace("{title}", formatTabTitlePreview(tabTitleTemplate))}
+            </span>
+          </div>
         </SettingRow>
         <SettingRow body={copy.multiRowBrowserTabsBody} label={copy.multiRowBrowserTabs}>
           <Switch
@@ -4474,6 +4490,25 @@ function browserTabPulse(phase: TabDotTone, pulseOnlyWhenAwaitingUser: boolean):
   if (phase === "awaiting-user" || phase === "connect-warning" || phase === "unfinalized") return true;
   if (pulseOnlyWhenAwaitingUser) return false;
   return phase === "busy" || phase === "running" || phase === "sent";
+}
+
+function formatTabTitlePreview(template: string): string {
+  const ordinal = "2";
+  const fallback = `ChatGPT ${ordinal}`;
+  if (typeof template !== "string" || !template.trim()) return fallback;
+  let formatted = template
+    .replaceAll("{project}", "my-app")
+    .replaceAll("{prompt}", "Fix login bug")
+    .replaceAll("{turn}", "3")
+    .replaceAll("{ordinal}", ordinal)
+    .replace(/\[\s*\]|\(\s*\)/g, "")
+    .replace(/\s+/g, " ")
+    .replace(/\s*[-—·|/]\s*(?=[-—·|/])/g, " ")
+    .replace(/^[\s:|\-—·/]+|[\s:|\-—·/]+$/g, "")
+    .trim();
+  if (!formatted) return fallback;
+  formatted = formatted.slice(0, 100).trim();
+  return formatted || fallback;
 }
 
 function formatBrowserAddress(url: string | undefined, copy: Copy): string {

@@ -1209,6 +1209,22 @@ code {
   cursor: not-allowed;
 }
 
+.setting-input-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.setting-input-preview {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+}
+
 .manual-turn-actions {
   display: flex;
   align-items: center;

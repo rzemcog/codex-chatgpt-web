@@ -783,7 +783,7 @@ test("browser preference controls are translated, disabled in Zero Risk, and inv
       setAutoApproveToolCalls: async enabled => { invocation = enabled; return { autoApproveToolCalls: enabled }; },
       setBiggerContext: async enabled => { invocation = enabled; return { experimentalBiggerContext: enabled }; },
     },
-    messageOf: String, platformLabel: String,
+    messageOf: String, platformLabel: String, formatTabTitlePreview: String,
   };
   for (const name of ["ContentSurface", "SectionHeading", "SettingRow", "PrimaryButton", "SecondaryButton", "Switch", "InteractionModePicker", "LanguageMenu", "NoticeRow", "Icon", "DoctorSummary", "BrandMark", "ManualTimerControl", "NumberPreferenceInput", "PromptProfilesSection"]) sandbox[name] = name;
   vm.runInNewContext(transpile(settings, "settings.tsx") + "\nrender = SettingsSurface;", Object.assign(sandbox, { render }));
@@ -931,7 +931,7 @@ test("plugin name editor fixes Codex and edits Native2 before asking to reconfig
     element: (type, props, ...children) => ({ type, props: props ?? {}, children }), Fragment: "Fragment",
     useState: initial => { const index = cursor++; if (!(index in hooks)) hooks[index] = initial;
       return [hooks[index], value => { hooks[index] = value; }]; },
-    useEffect() {}, messageOf: String, platformLabel: String,
+    useEffect() {}, messageOf: String, platformLabel: String, formatTabTitlePreview: String,
     api: { setConnectorNameSuffix: async suffix => { submitted = suffix; return { mcpSetupComplete: false }; } },
   };
   for (const name of ["ContentSurface", "SectionHeading", "SettingRow", "PrimaryButton", "SecondaryButton", "Switch", "InteractionModePicker", "LanguageMenu", "NoticeRow", "Icon", "DoctorSummary", "BrandMark", "ManualTimerControl", "NumberPreferenceInput", "PromptProfilesSection"]) sandbox[name] = name;
