@@ -875,6 +875,10 @@ code {
   height: 12px;
 }
 
+.browser-tab-close {
+  margin-left: 4px;
+}
+
 .browser-tab.has-alert-attention::before {
   box-shadow: inset 0 0 0 1px var(--color-accent-primary, #3b82f6);
 }

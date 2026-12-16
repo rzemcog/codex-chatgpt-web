@@ -79,6 +79,7 @@ test("launcher state persists onboarding, language, and autostart atomically", (
       maxActiveManualTurns: 0,
       manualTabOpenCooldownSec: 0,
       multiRowBrowserTabs: false,
+      confirmCloseBrowserTab: true,
       autoApproveToolCalls: false,
       browserInteractionMode: "automatic",
       experimentalBiggerContext: false,
@@ -147,6 +148,7 @@ test("launcher state persists onboarding, language, and autostart atomically", (
       maxActiveManualTurns: 0,
       manualTabOpenCooldownSec: 0,
       multiRowBrowserTabs: false,
+      confirmCloseBrowserTab: true,
       autoApproveToolCalls: false,
       browserInteractionMode: "automatic",
       experimentalBiggerContext: false,
@@ -266,6 +268,7 @@ test("persisted sidebar corruption is repaired without changing the rest of laun
       maxActiveManualTurns: 0,
       manualTabOpenCooldownSec: 0,
       multiRowBrowserTabs: false,
+      confirmCloseBrowserTab: true,
       autoApproveToolCalls: false,
       browserInteractionMode: "automatic",
       experimentalBiggerContext: false,
@@ -735,6 +738,22 @@ test("manualTabOpenCooldownSec defaults to 0 and clamps persisted values to 0..1
       fs.writeFileSync(file, JSON.stringify({ version: 1, manualTabOpenCooldownSec: raw }));
       assert.equal(createStateStore(file).read().manualTabOpenCooldownSec, expected);
     }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("confirmCloseBrowserTab defaults to true, persists false, and repairs non-booleans", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-web-gpt-confirm-close-"));
+  const file = path.join(root, "state.json");
+  try {
+    const store = createStateStore(file);
+    assert.equal(store.read().confirmCloseBrowserTab, true);
+    assert.equal(store.update({ confirmCloseBrowserTab: false }).confirmCloseBrowserTab, false);
+    assert.equal(createStateStore(file).read().confirmCloseBrowserTab, false);
+
+    fs.writeFileSync(file, JSON.stringify({ version: 1, confirmCloseBrowserTab: "no" }));
+    assert.equal(createStateStore(file).read().confirmCloseBrowserTab, true);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

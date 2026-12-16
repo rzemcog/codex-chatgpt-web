@@ -755,7 +755,36 @@ function registerIpc({ logger, stateStore }) {
   handle("launcher:browser-navigate", (_event, action) => browserHost.navigate(action));
   handle("launcher:browser-zoom", (_event, action) => browserHost.zoom(action));
   handle("launcher:browser-tab-select", (_event, tabId) => browserHost.selectTab(tabId));
-  handle("launcher:browser-tab-close", (_event, tabId) => browserHost.closeTab(tabId));
+  handle("launcher:browser-tab-close", async (_event, tabId) => {
+    const state = stateStore.read();
+    const tab = browserHost?.turnTabs?.get(tabId);
+    if (state.confirmCloseBrowserTab !== false && tab) {
+      const label = tab.label || "ChatGPT";
+      let detail = `Are you sure you want to close "${label}"?`;
+      if (tab.status === "running") {
+        detail = `Closing "${label}" will cancel the active Codex turn.`;
+      } else if (tab.status === "ready") {
+        detail = `Closing "${label}" will end the retained ChatGPT conversation.`;
+      }
+      const options = {
+        type: tab.status === "running" ? "warning" : "question",
+        buttons: ["Close tab", "Cancel"],
+        defaultId: 1,
+        cancelId: 1,
+        title: "Close browser tab?",
+        message: `Close "${label}"?`,
+        detail,
+        noLink: true,
+      };
+      const confirmation = mainWindow && !mainWindow.isDestroyed()
+        ? await dialog.showMessageBox(mainWindow, options)
+        : await dialog.showMessageBox(options);
+      if (confirmation.response !== 0) {
+        return browserHost.snapshot();
+      }
+    }
+    return browserHost.closeTab(tabId);
+  });
   handle("launcher:browser-tab-rename", (_event, tabId, title) => browserHost.renameTab(tabId, title));
   handle("launcher:browser-tab-menu", (_event, anchor) => {
     const snapshot = browserHost.snapshot();
@@ -1295,6 +1324,7 @@ function registerIpc({ logger, stateStore }) {
     const booleanKey = key === "keepRunningOnClose"
       || key === "showBrowserDuringTurns"
       || key === "multiRowBrowserTabs"
+      || key === "confirmCloseBrowserTab"
       || key === "manualSubmitTimerEnabled"
       || key === "manualCompactionSubmitTimerEnabled"
       || key === "autoCopyManualPrompt"

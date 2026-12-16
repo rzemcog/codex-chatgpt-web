@@ -84,6 +84,7 @@ export interface LauncherState {
   maxActiveManualTurns: number;
   manualTabOpenCooldownSec: number;
   multiRowBrowserTabs: boolean;
+  confirmCloseBrowserTab: boolean;
   autoApproveToolCalls: boolean;
   browserInteractionMode: BrowserInteractionMode;
   experimentalBiggerContext: boolean;
@@ -330,6 +331,7 @@ export interface LauncherApi {
       | "keepRunningOnClose"
       | "showBrowserDuringTurns"
       | "multiRowBrowserTabs"
+      | "confirmCloseBrowserTab"
       | "manualSubmitTimerEnabled"
       | "manualCompactionSubmitTimerEnabled"
       | "autoCopyManualPrompt"

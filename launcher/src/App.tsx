@@ -1213,6 +1213,7 @@ function BrowserSurface({
               {tab.closable ? (
                 <button
                   aria-label={copy.hideTab}
+                  className="browser-tab-close"
                   onClick={(event) => {
                     event.stopPropagation();
                     void closeTab(tab.id);
@@ -2450,6 +2451,15 @@ function SettingsSurface({
             checked={snapshot.state.multiRowBrowserTabs}
             disabled={busy}
             onChange={(checked) => void api!.setPreference("multiRowBrowserTabs", checked)
+              .then(updateState)
+              .catch((cause) => setError(messageOf(cause)))}
+          />
+        </SettingRow>
+        <SettingRow body={copy.confirmCloseBrowserTabBody} label={copy.confirmCloseBrowserTab}>
+          <Switch
+            checked={snapshot.state.confirmCloseBrowserTab}
+            disabled={busy}
+            onChange={(checked) => void api!.setPreference("confirmCloseBrowserTab", checked)
               .then(updateState)
               .catch((cause) => setError(messageOf(cause)))}
           />
