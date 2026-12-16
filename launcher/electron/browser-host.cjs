@@ -249,6 +249,23 @@ function isNewChatUrl(value) {
     && parsed.searchParams.get("temporary-chat") !== "true";
 }
 
+function isInitialChatGptConversationAssignment(previousUrl, nextUrl) {
+  if (typeof previousUrl !== "string" || typeof nextUrl !== "string") return false;
+  let prev;
+  let next;
+  try {
+    prev = new URL(previousUrl);
+    next = new URL(nextUrl);
+  } catch {
+    return false;
+  }
+  if (prev.protocol !== "https:" || next.protocol !== "https:") return false;
+  if (prev.origin !== CHATGPT_ORIGIN || next.origin !== prev.origin) return false;
+  if (prev.pathname !== "/" || !next.pathname.startsWith("/c/")) return false;
+  const [conversationSegment] = next.pathname.slice(3).split("/", 1);
+  return Boolean(conversationSegment);
+}
+
 function isChatGptBackendUrl(value) {
   let parsed;
   try {
@@ -1176,6 +1193,11 @@ class BrowserHost {
       // cannot prove that an incremental continuation belongs to the same conversation.
       if (!tab.conversationKey
         || (!tab.manualConversationReused && tab.manualState === "awaiting-user")) return;
+      // ChatGPT's SPA assigns the /c/<id> URL in-place shortly after the first prompt is submitted.
+      if (inPlace
+        && !tab.manualConversationReused
+        && tab.status === "running"
+        && isInitialChatGptConversationAssignment(tab.url, url)) return;
       tab.conversationKey = undefined;
       if (tab.manualConversationReused && tab.status === "running") {
         tab.status = "error";

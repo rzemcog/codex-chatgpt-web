@@ -3991,6 +3991,91 @@ test("navigation after the first manual submission prevents retaining the change
   assert.equal(fixture.manualCompletionSignals.has("manual_initial"), true);
 });
 
+test("initial in-place /c/ assignment after Sent preserves conversationKey and reuses the tab", () => {
+  for (const [startUrl, assignedUrl] of [
+    ["https://chatgpt.com/?temporary-chat=true", "https://chatgpt.com/c/local-chatgpt%3A123"],
+    ["https://chatgpt.com/", "https://chatgpt.com/c/abc-123"],
+  ]) {
+    const { fixture, clipboardWrites } = manualTurnFixture();
+    const key = "a".repeat(64);
+    const first = fixture.beginManualTurn("manual_initial", process.pid, "original context", key);
+    const tab = fixture.turnTabs.get(first.tabId);
+    tab.url = startUrl;
+    const contents = new EventEmitter();
+    contents.setWindowOpenHandler = () => {};
+    tab.view = { webContents: contents };
+    fixture.bindManualTurnContents(tab);
+    fixture.confirmManualSent(tab.id);
+    contents.emit("did-start-navigation", {}, assignedUrl, true, true);
+    contents.emit("did-navigate-in-page", {}, assignedUrl, true);
+    assert.equal(tab.conversationKey, key);
+    assert.equal(tab.url, assignedUrl);
+    fixture.markManualTurnStarted("manual_initial", process.pid);
+    fixture.endManualTurn("manual_initial", process.pid, "completed", true);
+    assert.equal(fixture.turnTabs.has(tab.id), true);
+    assert.equal(tab.status, "ready");
+    const next = fixture.beginManualTurn("manual_next", process.pid, "full history plus request", key, "delta only");
+    assert.equal(next.reused, true);
+    assert.equal(next.tabId, first.tabId);
+    assert.deepEqual(clipboardWrites, ["original context", "delta only"]);
+    fixture.cancelManualTurn("manual_next", process.pid);
+  }
+});
+
+test("full reload or non-initial in-place navigation after Sent still invalidates conversationKey", () => {
+  for (const scenario of [
+    { startUrl: "https://chatgpt.com/", nextUrl: "https://chatgpt.com/c/abc", inPlace: false },
+    { startUrl: "https://chatgpt.com/c/abc", nextUrl: "https://chatgpt.com/c/def", inPlace: true },
+    { startUrl: "https://chatgpt.com/c/abc", nextUrl: "https://chatgpt.com/", inPlace: true },
+  ]) {
+    const { fixture } = manualTurnFixture();
+    const key = "a".repeat(64);
+    const first = fixture.beginManualTurn("manual_initial", process.pid, "original context", key);
+    const tab = fixture.turnTabs.get(first.tabId);
+    tab.url = scenario.startUrl;
+    const contents = new EventEmitter();
+    contents.setWindowOpenHandler = () => {};
+    tab.view = { webContents: contents };
+    fixture.bindManualTurnContents(tab);
+    fixture.confirmManualSent(tab.id);
+    if (scenario.inPlace) {
+      contents.emit("did-start-navigation", {}, scenario.nextUrl, true, true);
+      contents.emit("did-navigate-in-page", {}, scenario.nextUrl, true);
+    } else {
+      contents.emit("did-start-navigation", {}, scenario.nextUrl, false, true);
+    }
+    assert.equal(tab.conversationKey, undefined);
+    fixture.markManualTurnStarted("manual_initial", process.pid);
+    fixture.endManualTurn("manual_initial", process.pid, "completed", true);
+    assert.equal(fixture.turnTabs.has(tab.id), false);
+  }
+});
+
+test("resumed manual turn invalidates and fails on in-place navigation between conversations", async () => {
+  const { fixture } = manualTurnFixture();
+  const key = "a".repeat(64);
+  const first = fixture.beginManualTurn("manual_initial", process.pid, "original context", key);
+  fixture.confirmManualSent(first.tabId);
+  fixture.endManualTurn("manual_initial", process.pid, "completed", true);
+  const next = fixture.beginManualTurn("manual_next", process.pid, "full history plus request", key, "delta only");
+  assert.equal(next.reused, true);
+  const tab = fixture.turnTabs.get(next.tabId);
+  tab.url = "https://chatgpt.com/c/abc";
+  const contents = new EventEmitter();
+  contents.setWindowOpenHandler = () => {};
+  tab.view = { webContents: contents };
+  fixture.bindManualTurnContents(tab);
+  fixture.confirmManualSent(tab.id);
+  const terminal = fixture.waitManualTerminal("manual_next", process.pid, 1_000);
+  contents.emit("did-start-navigation", {}, "https://chatgpt.com/c/def", true, true);
+  contents.emit("did-navigate-in-page", {}, "https://chatgpt.com/c/def", true);
+  assert.equal(tab.conversationKey, undefined);
+  assert.equal(tab.status, "error");
+  assert.equal((await terminal).status, "failed");
+  assert.match(tab.message, /ChatGPT page changed during a resumed Zero Risk turn/);
+  fixture.endManualTurn("manual_next", process.pid, "failed");
+});
+
 test("manual start rejects a different prompt after Sent instead of replaying a trace", () => {
   const { fixture, clipboardWrites } = manualTurnFixture();
   const lease = fixture.beginManualTurn("manual_trace_mismatch", process.pid, "original prompt");
