@@ -1131,3 +1131,54 @@ test("ManualTurnGuide exposes Copy finalize nudge in sent and running states acr
   const unfinalizedNodes = renderGuide({ id: "t1", manualState: "running", unfinalizedSuspected: true });
   assert.ok(unfinalizedNodes.some(n => n.type === "SecondaryButton" && n.children?.includes(copy.manualFinalizeNudgeCopy)));
 });
+
+test("ManualTurnGuide renders queued state with disabled Copy prompt and Sent buttons and cancel callback", () => {
+  const ts = require("typescript");
+  const vm = require("node:vm");
+  const transpile = (source, fileName) => ts.transpileModule(source, { fileName, compilerOptions: {
+    target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: "element",
+  } }).outputText;
+  const translated = { exports: {} };
+  vm.runInNewContext(transpile(fs.readFileSync(path.join(launcherRoot, "src", "i18n.ts"), "utf8"), "i18n.ts"), translated);
+
+  let cancelQueuedCalls = 0;
+  const sandbox = {
+    element: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useState: value => [value, () => {}],
+    useEffect() {},
+    window: { setInterval: () => 1, clearInterval() {}, setTimeout: () => 1, clearTimeout() {} },
+  };
+  for (const name of ["PrimaryButton", "SecondaryButton"]) sandbox[name] = name;
+  const guideCode = appSource.slice(appSource.indexOf("function ManualTurnGuide("), appSource.indexOf("function SetupSurface("));
+  vm.runInNewContext(transpile(guideCode, "guide.tsx") + "\nrender = ManualTurnGuide;", sandbox);
+  const copy = translated.exports.copyFor("en");
+  const visit = tree => Array.isArray(tree) ? tree.flatMap(visit) : tree && typeof tree === "object"
+    ? [tree, ...visit(tree.children ?? [])] : [];
+  const nodes = visit(sandbox.render({
+    copy,
+    onCancel() {},
+    onCancelQueued: () => { cancelQueuedCalls += 1; },
+    onCopy() {},
+    onCopyFinalizeNudge: async () => true,
+    onDismissUnfinalized() {},
+    onMuteAlert() {},
+    onSent() {},
+    tab: {
+      id: "t-q",
+      manualState: "queued",
+      queuedTraceId: "tr-q",
+      queuedPosition: 2,
+      queuedWaitingReason: "active-limit",
+      canCopyPrompt: false,
+      canConfirmSent: false,
+    },
+  }));
+  const copyBtn = nodes.find(n => n.type === "SecondaryButton" && n.children?.includes(copy.manualPromptCopy));
+  const sentBtn = nodes.find(n => n.type === "PrimaryButton" && n.children?.includes(copy.manualPromptSent));
+  const cancelBtn = nodes.find(n => n.type === "SecondaryButton" && n.children?.includes(copy.manualQueuedCancel));
+  assert.equal(copyBtn?.props?.disabled, true);
+  assert.equal(sentBtn?.props?.disabled, true);
+  assert.ok(cancelBtn);
+  cancelBtn.props.onClick();
+  assert.equal(cancelQueuedCalls, 1);
+});

@@ -81,6 +81,7 @@ export interface LauncherState {
   keepRunningOnClose: boolean;
   showBrowserDuringTurns: boolean;
   maxBrowserTabs: number;
+  maxActiveManualTurns: number;
   manualTabOpenCooldownSec: number;
   multiRowBrowserTabs: boolean;
   autoApproveToolCalls: boolean;
@@ -163,7 +164,7 @@ export interface QueuedManualTurnState {
   title: string;
   turnKind: "initial" | "compaction" | "post-compaction" | "retained";
   compaction: boolean;
-  waitingReason: "tabs-full" | "cooldown";
+  waitingReason: "tabs-full" | "cooldown" | "active-limit";
   cooldownUntil: number | null;
 }
 
@@ -186,7 +187,11 @@ export interface BrowserTabState {
     updatedAt: number;
     activeToolCalls: number;
   };
-  manualState?: "awaiting-user" | "sent" | "running" | "completed" | "timed-out" | "cancelled" | "failed";
+  manualState?: "awaiting-user" | "sent" | "running" | "completed" | "queued" | "timed-out" | "cancelled" | "failed";
+  queuedTraceId?: string | null;
+  queuedPosition?: number | null;
+  queuedWaitingReason?: "tabs-full" | "cooldown" | "active-limit" | null;
+  queuedCooldownUntil?: number | null;
   manualTurnKind?: ManualTurnKind;
   manualDeadlineAt?: string;
   canCopyPrompt?: boolean;
@@ -343,6 +348,7 @@ export interface LauncherApi {
       | "manualSubmitTimeoutSec"
       | "manualCompactionSubmitTimeoutSec"
       | "maxBrowserTabs"
+      | "maxActiveManualTurns"
       | "manualTabOpenCooldownSec"
       | "unfinalizedWebRequestGraceSec"
       | "unfinalizedSentStreamGraceSec"

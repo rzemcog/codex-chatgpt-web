@@ -6,8 +6,11 @@ const SIDEBAR_MAX_WIDTH = 420;
 const MANUAL_TIMEOUT_MIN_SEC = 5;
 const MANUAL_TIMEOUT_MAX_SEC = 3600;
 const MIN_BROWSER_TABS = 1;
-const MAX_BROWSER_TABS = 12;
+const MAX_BROWSER_TABS = 20;
 const DEFAULT_MAX_BROWSER_TABS = 5;
+const MIN_ACTIVE_MANUAL_TURNS = 0;
+const MAX_ACTIVE_MANUAL_TURNS = 12;
+const DEFAULT_MAX_ACTIVE_MANUAL_TURNS = 0;
 const MANUAL_TAB_OPEN_COOLDOWN_MIN_SEC = 0;
 const MANUAL_TAB_OPEN_COOLDOWN_MAX_SEC = 120;
 const DEFAULT_MANUAL_TAB_OPEN_COOLDOWN_SEC = 0;
@@ -55,6 +58,7 @@ const DEFAULT_STATE = Object.freeze({
   keepRunningOnClose: true,
   showBrowserDuringTurns: true,
   maxBrowserTabs: DEFAULT_MAX_BROWSER_TABS,
+  maxActiveManualTurns: DEFAULT_MAX_ACTIVE_MANUAL_TURNS,
   manualTabOpenCooldownSec: DEFAULT_MANUAL_TAB_OPEN_COOLDOWN_SEC,
   multiRowBrowserTabs: false,
   autoApproveToolCalls: false,
@@ -127,6 +131,11 @@ function sanitizeManualAlertEventSounds(raw) {
 function normalizeMaxBrowserTabs(value) {
   if (typeof value !== "number" || !Number.isFinite(value)) return DEFAULT_MAX_BROWSER_TABS;
   return Math.min(MAX_BROWSER_TABS, Math.max(MIN_BROWSER_TABS, Math.round(value)));
+}
+
+function normalizeMaxActiveManualTurns(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return DEFAULT_MAX_ACTIVE_MANUAL_TURNS;
+  return Math.min(MAX_ACTIVE_MANUAL_TURNS, Math.max(MIN_ACTIVE_MANUAL_TURNS, Math.round(value)));
 }
 
 function sanitizeCustomTabTitles(raw) {
@@ -250,6 +259,7 @@ function readState(filePath) {
       state.mcpGuideStep = DEFAULT_STATE.mcpGuideStep;
     }
     state.maxBrowserTabs = normalizeMaxBrowserTabs(state.maxBrowserTabs);
+    state.maxActiveManualTurns = normalizeMaxActiveManualTurns(state.maxActiveManualTurns);
     state.manualTabOpenCooldownSec = clampInteger(
       state.manualTabOpenCooldownSec,
       MANUAL_TAB_OPEN_COOLDOWN_MIN_SEC,
@@ -453,6 +463,7 @@ function createStateStore(filePath) {
 }
 
 module.exports = {
+  DEFAULT_MAX_ACTIVE_MANUAL_TURNS,
   DEFAULT_MAX_BROWSER_TABS,
   DEFAULT_MANUAL_TAB_OPEN_COOLDOWN_SEC,
   DEFAULT_TAB_TITLE_TEMPLATE,
@@ -467,7 +478,9 @@ module.exports = {
   MANUAL_ALERT_REPEAT_MIN_SEC,
   MANUAL_TIMEOUT_MAX_SEC,
   MANUAL_TIMEOUT_MIN_SEC,
+  MAX_ACTIVE_MANUAL_TURNS,
   MAX_BROWSER_TABS,
+  MIN_ACTIVE_MANUAL_TURNS,
   MIN_BROWSER_TABS,
   SESSION_REFRESH_REMINDER_INTERVAL_MS,
   SIDEBAR_MAX_WIDTH,
@@ -482,6 +495,7 @@ module.exports = {
   clampManualTimeoutSec,
   createStateStore,
   nextSessionRefreshReminderAt,
+  normalizeMaxActiveManualTurns,
   normalizeMaxBrowserTabs,
   validateManualAlertSettingsPatch,
   validateSidebarState,

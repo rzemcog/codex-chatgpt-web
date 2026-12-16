@@ -76,6 +76,7 @@ test("launcher state persists onboarding, language, and autostart atomically", (
       keepRunningOnClose: true,
       showBrowserDuringTurns: true,
       maxBrowserTabs: 5,
+      maxActiveManualTurns: 0,
       manualTabOpenCooldownSec: 0,
       multiRowBrowserTabs: false,
       autoApproveToolCalls: false,
@@ -143,6 +144,7 @@ test("launcher state persists onboarding, language, and autostart atomically", (
       keepRunningOnClose: false,
       showBrowserDuringTurns: true,
       maxBrowserTabs: 5,
+      maxActiveManualTurns: 0,
       manualTabOpenCooldownSec: 0,
       multiRowBrowserTabs: false,
       autoApproveToolCalls: false,
@@ -261,6 +263,7 @@ test("persisted sidebar corruption is repaired without changing the rest of laun
       keepRunningOnClose: true,
       showBrowserDuringTurns: true,
       maxBrowserTabs: 5,
+      maxActiveManualTurns: 0,
       manualTabOpenCooldownSec: 0,
       multiRowBrowserTabs: false,
       autoApproveToolCalls: false,
@@ -450,7 +453,7 @@ test("manual timer and auto-copy settings validate, clamp, and persist across re
   }
 });
 
-test("maxBrowserTabs defaults to 5 and clamps persisted values to 1..12", () => {
+test("maxBrowserTabs defaults to 5 and clamps persisted values to 1..20", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-max-tabs-state-"));
   const file = path.join(root, "state.json");
   try {
@@ -460,14 +463,38 @@ test("maxBrowserTabs defaults to 5 and clamps persisted values to 1..12", () => 
       [-4, 1],
       [1, 1],
       [7, 7],
-      [12, 12],
-      [99, 12],
+      [20, 20],
+      [99, 20],
       [3.6, 4],
       ["invalid", 5],
       [null, 5],
     ]) {
       fs.writeFileSync(file, JSON.stringify({ version: 1, maxBrowserTabs: raw }));
       assert.equal(createStateStore(file).read().maxBrowserTabs, expected);
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("maxActiveManualTurns defaults to 0 and clamps persisted values to 0..12", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-max-active-manual-state-"));
+  const file = path.join(root, "state.json");
+  try {
+    assert.equal(createStateStore(file).read().maxActiveManualTurns, 0);
+    for (const [raw, expected] of [
+      [-3, 0],
+      [0, 0],
+      [1, 1],
+      [6, 6],
+      [12, 12],
+      [99, 12],
+      [3.6, 4],
+      ["invalid", 0],
+      [null, 0],
+    ]) {
+      fs.writeFileSync(file, JSON.stringify({ version: 1, maxActiveManualTurns: raw }));
+      assert.equal(createStateStore(file).read().maxActiveManualTurns, expected);
     }
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

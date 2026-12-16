@@ -1090,6 +1090,13 @@ function BrowserSurface({
       setError(messageOf(cause));
     }
   };
+  const cancelQueuedManualTurn = async (traceId: string) => {
+    try {
+      await api!.cancelQueuedManualTurn(traceId);
+    } catch (cause) {
+      setError(messageOf(cause));
+    }
+  };
   const dismissUnfinalizedWarning = async (tabId: string) => {
     try {
       await api!.dismissUnfinalizedWarning(tabId);
@@ -1316,11 +1323,14 @@ function BrowserSurface({
         </div>
       ) : null}
       {selectedManualTab
-        && ["awaiting-user", "sent", "running"].includes(selectedManualTab.manualState ?? "") ? (
+        && ["awaiting-user", "sent", "running", "queued"].includes(selectedManualTab.manualState ?? "") ? (
         <ManualTurnGuide
           autoCopyManualPrompt={autoCopyManualPrompt}
           copy={copy}
           onCancel={() => void closeTab(selectedManualTab.id)}
+          onCancelQueued={selectedManualTab.queuedTraceId
+            ? () => void cancelQueuedManualTurn(selectedManualTab.queuedTraceId!)
+            : undefined}
           onCopy={() => void copyManualPrompt(selectedManualTab.id)}
           onCopyFinalizeNudge={() => copyManualFinalizeNudge(selectedManualTab.id)}
           onDismissUnfinalized={() => void dismissUnfinalizedWarning(selectedManualTab.id)}
@@ -1369,6 +1379,7 @@ function ManualTurnGuide({
   autoCopyManualPrompt = true,
   copy,
   onCancel,
+  onCancelQueued,
   onCopy,
   onCopyFinalizeNudge,
   onDismissUnfinalized,
@@ -1379,6 +1390,7 @@ function ManualTurnGuide({
   autoCopyManualPrompt?: boolean;
   copy: Copy;
   onCancel: () => void;
+  onCancelQueued?: () => void;
   onCopy: () => void;
   onCopyFinalizeNudge: () => Promise<boolean>;
   onDismissUnfinalized: () => void;
@@ -1389,11 +1401,13 @@ function ManualTurnGuide({
   const [now, setNow] = useState(Date.now());
   const [nudgeCopied, setNudgeCopied] = useState(false);
   useEffect(() => {
-    if (tab.manualState !== "awaiting-user" || !tab.manualDeadlineAt) return;
+    const needsAwaitingTimer = tab.manualState === "awaiting-user" && Boolean(tab.manualDeadlineAt);
+    const needsQueuedCooldownTimer = tab.manualState === "queued" && typeof tab.queuedCooldownUntil === "number";
+    if (!needsAwaitingTimer && !needsQueuedCooldownTimer) return;
     setNow(Date.now());
     const timer = window.setInterval(() => setNow(Date.now()), 250);
     return () => window.clearInterval(timer);
-  }, [tab.manualDeadlineAt, tab.manualState]);
+  }, [tab.manualDeadlineAt, tab.manualState, tab.queuedCooldownUntil]);
   useEffect(() => {
     if (!nudgeCopied) return;
     const timer = window.setTimeout(() => setNudgeCopied(false), 2_000);
@@ -1427,6 +1441,40 @@ function ManualTurnGuide({
             {nudgeCopied ? copy.manualFinalizeNudgeCopied : copy.manualFinalizeNudgeCopy}
           </SecondaryButton>
           <PrimaryButton onClick={onDismissUnfinalized}>{copy.dismiss}</PrimaryButton>
+        </div>
+      </div>
+    );
+  }
+  if (tab.manualState === "queued") {
+    const position = tab.queuedPosition ?? 1;
+    const queuedStatus = tab.queuedWaitingReason === "cooldown" && typeof tab.queuedCooldownUntil === "number"
+      ? copy.manualQueuedCooldownStatus.replace(
+          "{seconds}",
+          String(Math.max(1, Math.ceil((tab.queuedCooldownUntil - now) / 1_000))),
+        )
+      : tab.queuedWaitingReason === "active-limit"
+        ? copy.manualQueuedActiveLimitStatus
+        : tab.queuedWaitingReason === "tabs-full"
+          ? copy.manualQueuedTabsFullStatus
+          : null;
+    return (
+      <div className="manual-turn-guide is-queued" role="status">
+        <div>
+          <strong>{copy.manualQueuedTitle.replace("{position}", String(position))}</strong>
+          <p>{copy.manualQueuedBody}</p>
+        </div>
+        {(tab.turnNumber || queuedStatus) ? (
+          <span className="manual-turn-status">
+            {[
+              tab.turnNumber ? copy.tabTurn.replace("{n}", String(tab.turnNumber)) : "",
+              queuedStatus,
+            ].filter(Boolean).join(" · ")}
+          </span>
+        ) : null}
+        <div className="manual-turn-actions">
+          <SecondaryButton onClick={onCancelQueued ?? onCancel}>{copy.manualQueuedCancel}</SecondaryButton>
+          <SecondaryButton disabled={true} onClick={onCopy}>{copy.manualPromptCopy}</SecondaryButton>
+          <PrimaryButton disabled={true} onClick={onSent}>{copy.manualPromptSent}</PrimaryButton>
         </div>
       </div>
     );
@@ -2338,10 +2386,22 @@ function SettingsSurface({
               .catch((cause) => setError(messageOf(cause)))}
             value={snapshot.state.maxBrowserTabs}
           >
-            {Array.from({ length: 12 }, (_unused, index) => index + 1).map((count) => (
+            {Array.from({ length: 20 }, (_unused, index) => index + 1).map((count) => (
               <option key={count} value={count}>{count}</option>
             ))}
           </select>
+        </SettingRow>
+        <SettingRow body={copy.maxActiveManualTurnsBody} label={copy.maxActiveManualTurns}>
+          <NumberPreferenceInput
+            disabled={busy}
+            label={copy.maxActiveManualTurns}
+            max={12}
+            min={0}
+            onCommit={(value) => void api!.setPreference("maxActiveManualTurns", value)
+              .then(updateState)
+              .catch((cause) => setError(messageOf(cause)))}
+            value={snapshot.state.maxActiveManualTurns}
+          />
         </SettingRow>
         <SettingRow body={copy.manualTabOpenCooldownSecBody} label={copy.manualTabOpenCooldownSec}>
           <NumberPreferenceInput
@@ -4328,6 +4388,7 @@ type TabDotTone =
   | "awaiting-user"
   | "sent"
   | "running"
+  | "queued"
   | "connect-warning"
   | "unfinalized";
 
@@ -4503,6 +4564,7 @@ function browserTabPhase(tab: BrowserState["tabs"][number]): TabDotTone {
     if (tab.alertConnectWarning) return "connect-warning";
     if (tab.unfinalizedSuspected) return "unfinalized";
     if (tab.manualState === "awaiting-user") return "awaiting-user";
+    if (tab.manualState === "queued") return "queued";
     if (tab.manualState === "sent") return "sent";
     if (tab.manualState === "running") return "running";
     if (

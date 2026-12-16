@@ -33,8 +33,9 @@ const IDLE_BROWSER_URL = "data:text/html;charset=utf-8,%3C!doctype%20html%3E%3Ch
 const PRIMARY_VIEW_BOOTSTRAP_TIMEOUT_MS = 10_000;
 const MAX_BROWSER_VIEW_DIMENSION = 16_384;
 const DEFAULT_MAX_BROWSER_TABS = 5;
-const MAX_BROWSER_TABS_LIMIT = 12;
+const MAX_BROWSER_TABS_LIMIT = 20;
 const MIN_BROWSER_TABS_LIMIT = 1;
+const MAX_ACTIVE_MANUAL_TURNS_LIMIT = 12;
 const MAX_CUSTOM_TAB_TITLE_LENGTH = 100;
 const MAX_CUSTOM_TAB_TITLES = 200;
 const MAX_THREAD_TURN_COUNTS = 500;
@@ -427,6 +428,7 @@ class BrowserHost {
     getAutoCopyManualPrompt = () => true,
     getFocusWindowOnManualTurn = () => true,
     getMaxBrowserTabs = () => DEFAULT_MAX_BROWSER_TABS,
+    getMaxActiveManualTurns = () => 0,
     getManualTabOpenCooldownSec = () => 0,
     getCustomTabTitles = () => ({}),
     getTabTitleTemplate = () => DEFAULT_TAB_TITLE_TEMPLATE,
@@ -492,6 +494,7 @@ class BrowserHost {
     this.getAutoCopyManualPrompt = getAutoCopyManualPrompt;
     this.getFocusWindowOnManualTurn = getFocusWindowOnManualTurn;
     this.getMaxBrowserTabs = getMaxBrowserTabs;
+    this.getMaxActiveManualTurns = getMaxActiveManualTurns;
     this.getManualTabOpenCooldownSec = getManualTabOpenCooldownSec;
     this.getCustomTabTitles = getCustomTabTitles;
     this.getTabTitleTemplate = getTabTitleTemplate;
@@ -742,16 +745,23 @@ class BrowserHost {
         ? { approvalPending: true } : {}),
     };
     if (tab.interactionMode === "manual") {
+      const isQueued = tab.status === "ready" && typeof tab.queuedTraceId === "string" && tab.queuedTraceId.length > 0;
       Object.assign(snapshot, {
         interactionMode: "manual",
-        manualState: tab.manualState,
+        manualState: isQueued ? "queued" : tab.manualState,
         manualTurnKind: tab.manualTurnKind || "initial",
         ...(tab.manualDeadlineAt ? { manualDeadlineAt: new Date(tab.manualDeadlineAt).toISOString() } : {}),
-        canCopyPrompt: typeof tab.prompt === "string" && tab.prompt.length > 0,
-        canConfirmSent: tab.manualState === "awaiting-user",
-        alertNeedsAttention: tab.alertNeedsAttention === true,
-        alertConnectWarning: tab.alertConnectWarning === true,
-        ...((tab.manualState === "running" || tab.manualState === "sent") && tab.unfinalizedSuspected === true
+        ...(isQueued ? {
+          queuedTraceId: tab.queuedTraceId,
+          queuedPosition: typeof tab.queuedPosition === "number" ? tab.queuedPosition : null,
+          queuedWaitingReason: tab.queuedWaitingReason ?? null,
+          queuedCooldownUntil: typeof tab.queuedCooldownUntil === "number" ? tab.queuedCooldownUntil : null,
+        } : {}),
+        canCopyPrompt: !isQueued && typeof tab.prompt === "string" && tab.prompt.length > 0,
+        canConfirmSent: !isQueued && tab.manualState === "awaiting-user",
+        alertNeedsAttention: !isQueued && tab.alertNeedsAttention === true,
+        alertConnectWarning: !isQueued && tab.alertConnectWarning === true,
+        ...(!isQueued && (tab.manualState === "running" || tab.manualState === "sent") && tab.unfinalizedSuspected === true
           ? { unfinalizedSuspected: true }
           : {}),
       });
@@ -997,7 +1007,7 @@ class BrowserHost {
 
   evictOldestRetainedTurnTab() {
     const retained = [...this.turnTabs.values()]
-      .filter(tab => tab.status === "ready")
+      .filter(tab => tab.status === "ready" && !tab.queuedTraceId)
       .sort((left, right) => (left.lastHeartbeatAt ?? 0) - (right.lastHeartbeatAt ?? 0))[0];
     if (!retained) return false;
     this.removeTurnTab(retained, false);
@@ -2867,23 +2877,106 @@ class BrowserHost {
     return `Queued turn #${position}`;
   }
 
+  activeManualTurnLimit() {
+    const raw = typeof this.getMaxActiveManualTurns === "function" ? this.getMaxActiveManualTurns() : 0;
+    if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) return null;
+    return Math.min(MAX_ACTIVE_MANUAL_TURNS_LIMIT, Math.max(1, Math.round(raw)));
+  }
+
+  activeManualTurnCount() {
+    let count = 0;
+    for (const tab of this.turnTabs?.values?.() ?? []) {
+      if (tab.interactionMode === "manual" && tab.status === "running") {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  findRetainedManualTab(conversationKey) {
+    if (!conversationKey) return null;
+    const retained = [...(this.turnTabs?.values?.() ?? [])].filter(tab => (
+      tab.interactionMode === "manual"
+      && tab.status === "ready"
+      && tab.conversationKey === conversationKey
+    ));
+    if (retained.length > 1) {
+      throw new Error(`Manual ChatGPT conversation ${conversationKey} owns multiple browser tabs`);
+    }
+    return retained[0] || null;
+  }
+
+  clearTabQueuedState(tab) {
+    if (!tab) return;
+    tab.queuedTraceId = null;
+    tab.queuedPosition = null;
+    tab.queuedWaitingReason = null;
+    tab.queuedCooldownUntil = null;
+  }
+
+  queuedEntryWaitingState(entry) {
+    const activeLimit = BrowserHost.prototype.activeManualTurnLimit.call(this);
+    if (activeLimit !== null && BrowserHost.prototype.activeManualTurnCount.call(this) >= activeLimit) {
+      return { waitingReason: "active-limit", cooldownUntil: null };
+    }
+    const maxTabs = typeof this.maxBrowserTabs === "function" ? this.maxBrowserTabs() : DEFAULT_MAX_BROWSER_TABS;
+    const hasRetainedTab = Boolean(
+      entry?.conversationKey
+      && [...(this.turnTabs?.values?.() ?? [])].some(tab => (
+        tab.interactionMode === "manual"
+        && tab.status === "ready"
+        && tab.conversationKey === entry.conversationKey
+      )),
+    );
+    const hasReclaimableTab = [...(this.turnTabs?.values?.() ?? [])].some(tab => (
+      tab.failedAt !== undefined
+      || (tab.interactionMode === "manual"
+        && tab.status === "error"
+        && ["timed-out", "failed", "cancelled"].includes(tab.manualState))
+      || (tab.status === "ready" && !tab.queuedTraceId)
+    ));
+    const tabsFull = !hasRetainedTab && (this.turnTabs?.size ?? 0) >= maxTabs && !hasReclaimableTab;
+    const cooldownUntil = BrowserHost.prototype.manualTabCooldownUntil.call(this);
+    if (!tabsFull && cooldownUntil !== null) {
+      return { waitingReason: "cooldown", cooldownUntil };
+    }
+    return { waitingReason: "tabs-full", cooldownUntil: null };
+  }
+
+  syncQueuedManualTabStates() {
+    const queue = BrowserHost.prototype.ensureManualTurnQueue.call(this);
+    const queueByTrace = new Map();
+    queue.forEach((entry, index) => {
+      queueByTrace.set(entry.traceId, { entry, position: index + 1 });
+    });
+    for (const tab of this.turnTabs?.values?.() ?? []) {
+      if (!tab.queuedTraceId) continue;
+      const match = queueByTrace.get(tab.queuedTraceId);
+      if (!match || tab.interactionMode !== "manual" || tab.status !== "ready") {
+        BrowserHost.prototype.clearTabQueuedState.call(this, tab);
+        continue;
+      }
+      const { waitingReason, cooldownUntil } = BrowserHost.prototype.queuedEntryWaitingState.call(this, match.entry);
+      tab.queuedPosition = match.position;
+      tab.queuedWaitingReason = waitingReason;
+      tab.queuedCooldownUntil = cooldownUntil;
+    }
+  }
+
   queuedManualTurnsSnapshot() {
     const queue = BrowserHost.prototype.ensureManualTurnQueue.call(this);
     if (queue.length === 0) return [];
-    const maxTabs = typeof this.maxBrowserTabs === "function" ? this.maxBrowserTabs() : DEFAULT_MAX_BROWSER_TABS;
-    const tabsFull = (this.turnTabs?.size ?? 0) >= maxTabs;
-    const cooldownUntil = BrowserHost.prototype.manualTabCooldownUntil.call(this);
     return queue.map((entry, index) => {
       const position = index + 1;
-      const onCooldown = !tabsFull && cooldownUntil !== null;
+      const { waitingReason, cooldownUntil } = BrowserHost.prototype.queuedEntryWaitingState.call(this, entry);
       return {
         traceId: entry.traceId,
         position,
         title: entry.title || BrowserHost.prototype.resolveQueuedTurnTitle.call(this, entry, position),
         turnKind: entry.turnKind || (entry.compaction ? "compaction" : "initial"),
         compaction: entry.compaction === true,
-        waitingReason: onCooldown ? "cooldown" : "tabs-full",
-        cooldownUntil: onCooldown ? cooldownUntil : null,
+        waitingReason,
+        cooldownUntil,
       };
     });
   }
@@ -2933,6 +3026,12 @@ class BrowserHost {
     entry.resolve = null;
     entry.reject = null;
     entry.signal = null;
+    for (const tab of this.turnTabs?.values?.() ?? []) {
+      if (tab.queuedTraceId === entry.traceId) {
+        BrowserHost.prototype.clearTabQueuedState.call(this, tab);
+      }
+    }
+    BrowserHost.prototype.syncQueuedManualTabStates.call(this);
   }
 
   drainManualTurnQueue() {
@@ -2966,7 +3065,7 @@ class BrowserHost {
         changed = true;
         resolve(lease);
       } catch (error) {
-        if (error?.code === "browser_tabs_full") break;
+        if (error?.code === "browser_tabs_full" || error?.code === "manual_active_limit") break;
         if (error?.code === "manual_tab_cooldown") {
           BrowserHost.prototype.armManualTabCooldownTimer?.call(this, error.cooldownUntil);
           break;
@@ -2976,6 +3075,7 @@ class BrowserHost {
         reject(error);
       }
     }
+    BrowserHost.prototype.syncQueuedManualTabStates.call(this);
     if (changed) this.publishState?.(this.snapshot());
   }
 
@@ -3042,7 +3142,7 @@ class BrowserHost {
         } catch (error) {
           if (error?.code === "manual_tab_cooldown") {
             pendingCooldownUntil = error.cooldownUntil;
-          } else if (error?.code !== "browser_tabs_full") {
+          } else if (error?.code !== "browser_tabs_full" && error?.code !== "manual_active_limit") {
             this.removeManualTurnQueueEntry(existingEntry);
             this.publishState?.(this.snapshot());
             throw error;
@@ -3065,7 +3165,7 @@ class BrowserHost {
       } catch (error) {
         if (error?.code === "manual_tab_cooldown") {
           pendingCooldownUntil = error.cooldownUntil;
-        } else if (error?.code !== "browser_tabs_full") {
+        } else if (error?.code !== "browser_tabs_full" && error?.code !== "manual_active_limit") {
           throw error;
         }
       }
@@ -3074,6 +3174,7 @@ class BrowserHost {
     if (pendingCooldownUntil !== null) {
       this.armManualTabCooldownTimer(pendingCooldownUntil);
     }
+    const retainedTab = BrowserHost.prototype.findRetainedManualTab.call(this, conversationKey);
     return await new Promise((resolve, reject) => {
       const entry = existingEntry || {
         traceId,
@@ -3100,6 +3201,12 @@ class BrowserHost {
       };
       if (!existingEntry) {
         queue.push(entry);
+      }
+      if (retainedTab) {
+        retainedTab.queuedTraceId = traceId;
+      }
+      BrowserHost.prototype.syncQueuedManualTabStates.call(this);
+      if (!existingEntry) {
         this.publishState?.(this.snapshot());
       }
       entry.resolve = resolve;
@@ -3227,17 +3334,21 @@ class BrowserHost {
         state: sameTrace.manualState,
       };
     }
-    const retained = conversationKey
-      ? [...this.turnTabs.values()].filter(tab => (
-          tab.interactionMode === "manual"
-          && tab.status === "ready"
-          && tab.conversationKey === conversationKey
-        ))
-      : [];
-    if (retained.length > 1) {
-      throw new Error(`Manual ChatGPT conversation ${conversationKey} owns multiple browser tabs`);
+    const retainedTab = BrowserHost.prototype.findRetainedManualTab.call(this, conversationKey);
+    const activeLimit = BrowserHost.prototype.activeManualTurnLimit.call(this);
+    if (activeLimit !== null && BrowserHost.prototype.activeManualTurnCount.call(this) >= activeLimit) {
+      const error = new Error(`Active Zero Risk turn limit (${activeLimit}) reached`);
+      error.code = "manual_active_limit";
+      throw error;
     }
-    const effectiveTurnKind = retained.length === 1
+    const cooldownUntil = BrowserHost.prototype.manualTabCooldownUntil.call(this);
+    if (cooldownUntil !== null) {
+      const error = new Error("Manual tab open cooldown active");
+      error.code = "manual_tab_cooldown";
+      error.cooldownUntil = cooldownUntil;
+      throw error;
+    }
+    const effectiveTurnKind = retainedTab
       ? "retained"
       : (turnKind ?? (compaction ? "compaction" : "initial"));
     const effectiveThreadKey = (typeof options?.threadKey === "string" && options.threadKey)
@@ -3252,14 +3363,15 @@ class BrowserHost {
           ? BrowserHost.prototype.nextThreadTurnNumber.call(
               this,
               effectiveThreadKey,
-              retained.length === 1 ? (retained[0].turnNumber ?? 1) + 1 : 1,
+              retainedTab ? (retainedTab.turnNumber ?? 1) + 1 : 1,
             )
-          : (retained.length === 1 ? (retained[0].turnNumber ?? 1) + 1 : 1));
-    let tab = retained[0];
+          : (retainedTab ? (retainedTab.turnNumber ?? 1) + 1 : 1));
+    let tab = retainedTab;
     if (tab) {
       if (typeof resumePrompt !== "string" || !resumePrompt) {
         throw new Error("A retained Zero Risk conversation requires an incremental resume prompt");
       }
+      BrowserHost.prototype.clearTabQueuedState.call(this, tab);
       if (this.getAutoCopyManualPrompt?.() !== false) {
         this.writeManualPrompt(resumePrompt);
       }
@@ -3292,14 +3404,8 @@ class BrowserHost {
       tab.manualConversationReused = true;
       tab.sentAt = null;
       tab.manualTerminalResolutionSuppressed = false;
+      this.lastManualTabOpenedAt = Date.now();
     } else {
-      const cooldownUntil = this.manualTabCooldownUntil();
-      if (cooldownUntil !== null) {
-        const error = new Error("Manual tab open cooldown active");
-        error.code = "manual_tab_cooldown";
-        error.cooldownUntil = cooldownUntil;
-        throw error;
-      }
       tab = this.createManualTurnTab(
         traceId,
         helperPid,
@@ -3343,11 +3449,11 @@ class BrowserHost {
     this.logger.info("browser.manual_turn_started", {
       tabId: tab.id,
       traceId,
-      reused: retained.length === 1,
+      reused: Boolean(retainedTab),
     });
     return {
       tabId: tab.id,
-      reused: retained.length === 1,
+      reused: Boolean(retainedTab),
       deadlineAt: tab.manualDeadlineAt ? new Date(tab.manualDeadlineAt).toISOString() : null,
       state: tab.manualState,
     };

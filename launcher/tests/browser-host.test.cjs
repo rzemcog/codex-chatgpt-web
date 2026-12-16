@@ -5667,3 +5667,171 @@ test("copyManualFinalizeNudge writes turn-specific nudge to clipboard and requir
   assert.match(copied[2], /with the request_id from the prompt above and your final answer/);
 });
 
+test("retained ready tab stays open in queued state when maxActiveManualTurns is reached, then dequeues with alert and clipboard on completion, or cancels cleanly to ready", async () => {
+  const copied = [];
+  const alerts = [];
+  const alertStateUpdates = [];
+  let nextId = 1;
+  const fixture = Object.assign(Object.create(BrowserHost.prototype), {
+    state: { status: "ready", authenticated: true, title: "ChatGPT", url: "https://chatgpt.com/" },
+    visible: false,
+    surfaceActive: true,
+    boundsReady: true,
+    selectedTabId: "home",
+    turnTabs: new Map(),
+    threadTurnCounts: new Map(),
+    manualTurnQueue: [],
+    lastManualTabOpenedAt: 0,
+    manualTabCooldownTimer: null,
+    manualCompletionSignals: new Map(),
+    manualTerminalSignals: new Map(),
+    closedTurnOwners: new Map(),
+    userCancelledTurnOwners: new Map(),
+    lastAlertStateJson: null,
+    clipboard: { writeText(text) { copied.push(text); } },
+    logger: { info() {}, warn() {}, error() {} },
+    window: { isVisible: () => true, isMinimized: () => false, contentView: { removeChildView() {} } },
+    view: {
+      webContents: {
+        isDestroyed: () => false,
+        canGoBack: () => false,
+        canGoForward: () => false,
+        navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+        isLoading: () => false,
+        isLoadingMainFrame: () => false,
+        getZoomFactor: () => 1,
+        getTitle: () => "ChatGPT",
+        getURL: () => "https://chatgpt.com/",
+        focus() {},
+      },
+    },
+    getMaxBrowserTabs: () => 2,
+    getMaxActiveManualTurns: () => 1,
+    getManualTabOpenCooldownSec: () => 0,
+    getTabTitleTemplate: () => "{project}: {prompt}",
+    getCustomTabTitles: () => ({}),
+    getAutoCopyManualPrompt: () => true,
+    getFocusWindowOnManualTurn: () => false,
+    getManualSubmitTimerEnabled: () => false,
+    getManualAlertSettings: () => ({
+      manualAlertsEnabled: true,
+      manualAlertOnInitial: true,
+      manualAlertOnCompaction: true,
+      manualAlertOnPostCompaction: true,
+      manualAlertOnRetained: true,
+    }),
+    getUnfinalizedDetectionSettings: () => ({ playSoundEnabled: false }),
+    publishState() {},
+    publishAlertState: (alertState) => alertStateUpdates.push(alertState),
+    notifyManualAlert: (info) => alerts.push(info),
+    showWindow() {},
+    show() {},
+    hide() {},
+    syncViewVisibility() {},
+    syncPowerSaveBlocker() {},
+    writeDescriptor() {},
+    armManualTurnDeadline() {},
+    clearUnfinalizedDetection() {},
+    activeView() { return this.view; },
+    createManualTurnTab(traceId, helperPid, conversationKey, prompt, timeoutMs, turnKind, turnNumber, options = {}) {
+      const id = `tab-${nextId++}`;
+      const tab = {
+        id,
+        traceId,
+        helperPid,
+        conversationKey,
+        interactionMode: "manual",
+        manualState: "awaiting-user",
+        manualTurnKind: turnKind,
+        turnNumber: turnNumber ?? 1,
+        threadKey: options.threadKey || null,
+        autoTitleMeta: options.autoTitleMeta || null,
+        status: "running",
+        loading: false,
+        prompt,
+        promptDigest: createHash("sha256").update(prompt).digest("hex"),
+        lastHeartbeatAt: Date.now(),
+        manualWaiters: new Set(),
+        manualTerminalWaiters: new Set(),
+        view: {
+          webContents: {
+            isDestroyed: () => false,
+            canGoBack: () => false,
+            canGoForward: () => false,
+            navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+            isLoading: () => false,
+            isLoadingMainFrame: () => false,
+            getZoomFactor: () => 1,
+            getTitle: () => "ChatGPT",
+            getURL: () => "https://chatgpt.com/",
+            close() {},
+          },
+        },
+      };
+      tab.label = BrowserHost.prototype.resolveTabLabel.call(this, tab);
+      this.turnTabs.set(id, tab);
+      return tab;
+    },
+  });
+
+  // 1. Open and retain tab-1 (conv-1), then start active tab-2 (conv-2) so active count = 1.
+  await fixture.waitManualTurnStart("tr-1", process.pid, "prompt 1", "conv-1", "resume 1");
+  fixture.confirmManualSent("tab-1");
+  fixture.endManualTurn("tr-1", process.pid, "completed", true);
+  assert.equal(fixture.turnTabs.get("tab-1").status, "ready");
+
+  await fixture.waitManualTurnStart("tr-2", process.pid, "prompt 2", "conv-2", "resume 2");
+  assert.equal(fixture.turnTabs.get("tab-2").status, "running");
+  assert.equal(copied.length, 2);
+  assert.equal(alerts.length, 2);
+
+  // 2. Start a follow-up turn on retained conv-1 while active limit (1) is reached.
+  const queuedPromise = fixture.waitManualTurnStart("tr-3", process.pid, "prompt 3", "conv-1", "resume 3");
+  await Promise.resolve();
+
+  const tab1Queued = fixture.tabSnapshot(fixture.turnTabs.get("tab-1"));
+  assert.equal(tab1Queued.manualState, "queued");
+  assert.equal(tab1Queued.queuedTraceId, "tr-3");
+  assert.equal(tab1Queued.queuedPosition, 1);
+  assert.equal(tab1Queued.queuedWaitingReason, "active-limit");
+  assert.equal(tab1Queued.canCopyPrompt, false);
+  assert.equal(tab1Queued.canConfirmSent, false);
+  assert.equal(tab1Queued.alertNeedsAttention, false);
+  assert.equal(fixture.alertStateSnapshot().tabs.some(item => item.tabId === "tab-1"), false);
+  assert.equal(copied.length, 2);
+  assert.equal(alerts.length, 2);
+  assert.equal(fixture.evictOldestRetainedTurnTab(), false);
+
+  // 3. Complete active tab-2 -> tab-1 dequeues into awaiting-user, copies resume prompt, and triggers alert.
+  fixture.confirmManualSent("tab-2");
+  fixture.endManualTurn("tr-2", process.pid, "completed", false);
+  const lease3 = await queuedPromise;
+  assert.equal(lease3.tabId, "tab-1");
+  assert.equal(lease3.reused, true);
+  const tab1Awaiting = fixture.tabSnapshot(fixture.turnTabs.get("tab-1"));
+  assert.equal(tab1Awaiting.manualState, "awaiting-user");
+  assert.equal(tab1Awaiting.queuedTraceId, undefined);
+  assert.equal(tab1Awaiting.canCopyPrompt, true);
+  assert.equal(tab1Awaiting.canConfirmSent, true);
+  assert.equal(tab1Awaiting.alertNeedsAttention, true);
+  assert.equal(copied.at(-1), "resume 3");
+  assert.equal(alerts.length, 3);
+  assert.equal(alerts[2].tabId, "tab-1");
+  assert.equal(alerts[2].turnKind, "retained");
+
+  // 4. Retain tab-1 again, keep tab-4 active, queue tr-5 on conv-1, then cancelQueuedManualTurn -> returns cleanly to ready.
+  fixture.confirmManualSent("tab-1");
+  fixture.endManualTurn("tr-3", process.pid, "completed", true);
+  await fixture.waitManualTurnStart("tr-4", process.pid, "prompt 4", "conv-4", "resume 4");
+  const cancelledPromise = fixture.waitManualTurnStart("tr-5", process.pid, "prompt 5", "conv-1", "resume 5");
+  await Promise.resolve();
+  assert.equal(fixture.tabSnapshot(fixture.turnTabs.get("tab-1")).manualState, "queued");
+
+  fixture.cancelQueuedManualTurn("tr-5");
+  await assert.rejects(cancelledPromise, /already cancelled/);
+  const tab1Restored = fixture.tabSnapshot(fixture.turnTabs.get("tab-1"));
+  assert.equal(tab1Restored.status, "ready");
+  assert.equal(tab1Restored.manualState, "completed");
+  assert.equal(tab1Restored.queuedTraceId, undefined);
+});
+

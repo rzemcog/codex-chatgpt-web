@@ -761,6 +761,9 @@ function registerIpc({ logger, stateStore }) {
     const snapshot = browserHost.snapshot();
     const phaseLabel = (tab) => {
       if (tab.unfinalizedSuspected) return "Unfinalized";
+      if (tab.manualState === "queued") {
+        return typeof tab.queuedPosition === "number" ? `Queued #${tab.queuedPosition}` : "Queued";
+      }
       if (tab.manualState === "awaiting-user") return "Awaiting paste";
       if (tab.manualState === "sent") return "Sent";
       if (tab.status === "running") return "Running";
@@ -798,7 +801,9 @@ function registerIpc({ logger, stateStore }) {
       for (const item of queued) {
         const reason = item.waitingReason === "cooldown" && item.cooldownUntil
           ? `Cooldown ${Math.max(1, Math.ceil((item.cooldownUntil - now) / 1000))}s`
-          : "Tabs full";
+          : item.waitingReason === "active-limit"
+            ? "Active limit"
+            : "Tabs full";
         template.push({
           label: `#${item.position} ${item.title} (${reason})`,
           submenu: [
@@ -1253,10 +1258,22 @@ function registerIpc({ logger, stateStore }) {
       if (typeof value !== "number" || !Number.isFinite(value)) {
         throw new Error("Max browser tabs must be a finite number");
       }
-      const clamped = Math.min(12, Math.max(1, Math.round(value)));
+      const clamped = Math.min(20, Math.max(1, Math.round(value)));
       const next = stateStore.update({ maxBrowserTabs: clamped });
       if (browserHost) {
         browserHost.writeDescriptor?.();
+        browserHost.drainManualTurnQueue?.();
+        send("launcher:browser-state", browserHost.snapshot());
+      }
+      return next;
+    }
+    if (key === "maxActiveManualTurns") {
+      if (typeof value !== "number" || !Number.isFinite(value)) {
+        throw new Error("Max active manual turns must be a finite number");
+      }
+      const clamped = Math.min(12, Math.max(0, Math.round(value)));
+      const next = stateStore.update({ maxActiveManualTurns: clamped });
+      if (browserHost) {
         browserHost.drainManualTurnQueue?.();
         send("launcher:browser-state", browserHost.snapshot());
       }
@@ -1623,6 +1640,7 @@ async function start() {
     getAutoCopyManualPrompt: () => stateStore.read().autoCopyManualPrompt,
     getFocusWindowOnManualTurn: () => stateStore.read().focusWindowOnManualTurn,
     getMaxBrowserTabs: () => stateStore.read().maxBrowserTabs,
+    getMaxActiveManualTurns: () => stateStore.read().maxActiveManualTurns,
     getManualTabOpenCooldownSec: () => stateStore.read().manualTabOpenCooldownSec,
     getCustomTabTitles: () => stateStore.read().customTabTitles,
     getTabTitleTemplate: () => stateStore.read().tabTitleTemplate,
