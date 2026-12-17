@@ -8,11 +8,16 @@ const {
   COMPACT_PROFILE,
   PROMPT_PROFILE_AUTO_COMPACT_HEADROOM,
   PROMPT_PROFILE_AUTO_COMPACT_MIN,
+  PROMPT_PROFILE_COMPACT_RETAINED_USER_CHARS_MAX,
+  PROMPT_PROFILE_COMPACT_RETAINED_USER_CHARS_MIN,
   PROMPT_PROFILE_CONTEXT_PRESET_LIMITS,
   PROMPT_PROFILE_CONTEXT_WINDOW_MAX,
   PROMPT_PROFILE_CONTEXT_WINDOW_MIN,
+  PROMPT_PROFILE_MAX_TOOL_RESULT_CHARS_MAX,
+  PROMPT_PROFILE_MAX_TOOL_RESULT_CHARS_MIN,
   STANDARD_PROFILE,
   deleteCustomPromptProfile,
+  getPromptProfilesFilePath,
   loadPromptProfilesSnapshot,
   saveCustomPromptProfile,
   setDefaultPromptProfile,
@@ -132,6 +137,17 @@ test("prompt profiles IPC channels and Settings UI are wired across preload, mai
   assert.equal((i18nSource.match(/promptProfiles:/g) || []).length, 5);
   assert.equal((i18nSource.match(/promptProfileContextPreset:/g) || []).length, 5);
   assert.equal((i18nSource.match(/promptProfileFieldCustomOverride:/g) || []).length, 5);
+  assert.equal((i18nSource.match(/promptProfileContextOptimization:/g) || []).length, 5);
+  assert.equal((i18nSource.match(/promptProfileDeduplicateContext:/g) || []).length, 5);
+  assert.equal((i18nSource.match(/promptProfileThinContextRetrieval:/g) || []).length, 5);
+  assert.equal((i18nSource.match(/promptProfileCompactRetainedUserChars:/g) || []).length, 5);
+  assert.equal((i18nSource.match(/promptProfileMaxToolResultChars:/g) || []).length, 5);
+  assert.match(appSource, /promptProfileContextOptimization/);
+  assert.match(appSource, /deduplicateContext/);
+  assert.match(appSource, /thinContextRetrieval/);
+  assert.match(appSource, /compactRetainedUserChars/);
+  assert.match(appSource, /maxToolResultChars/);
+  assert.match(appSource, /resolveProfileOptimizationBadges/);
 });
 
 test("prompt-profiles store validates and persists context presets and custom bounds", () => {
@@ -194,6 +210,122 @@ test("prompt-profiles store validates and persists context presets and custom bo
       contextWindow: 50_000,
       autoCompactTokenLimit: 49_500,
     }), /49000/);
+  } finally {
+    fs.rmSync(coreHome, { recursive: true, force: true });
+  }
+});
+
+test("prompt-profiles store validates, clamps, reads, and clears context optimization fields", () => {
+  const coreHome = makeTempCoreHome();
+  try {
+    assert.equal(PROMPT_PROFILE_COMPACT_RETAINED_USER_CHARS_MIN, 0);
+    assert.equal(PROMPT_PROFILE_COMPACT_RETAINED_USER_CHARS_MAX, 80_000);
+    assert.equal(PROMPT_PROFILE_MAX_TOOL_RESULT_CHARS_MIN, 0);
+    assert.equal(PROMPT_PROFILE_MAX_TOOL_RESULT_CHARS_MAX, 200_000);
+
+    // Built-in profiles remain backward-compatible without optimization fields
+    const initial = loadPromptProfilesSnapshot(coreHome);
+    for (const builtIn of initial.profiles) {
+      assert.equal(builtIn.deduplicateContext, undefined);
+      assert.equal(builtIn.compactRetainedUserChars, undefined);
+      assert.equal(builtIn.maxToolResultChars, undefined);
+      assert.equal(builtIn.thinContextRetrieval, undefined);
+    }
+
+    // Saving valid values persists and does not trigger catalogChanged
+    const saved = saveCustomPromptProfile(coreHome, {
+      id: "opt-ops",
+      name: "Opt Ops",
+      baseProfile: "compact",
+      exposeAsModel: true,
+      deduplicateContext: true,
+      compactRetainedUserChars: 16_000,
+      maxToolResultChars: 24_000,
+      thinContextRetrieval: true,
+    });
+    assert.equal(saved.catalogChanged, true);
+    let profile = saved.snapshot.profiles.find(p => p.id === "opt-ops");
+    assert.equal(profile.deduplicateContext, true);
+    assert.equal(profile.compactRetainedUserChars, 16_000);
+    assert.equal(profile.maxToolResultChars, 24_000);
+    assert.equal(profile.thinContextRetrieval, true);
+
+    // Updating only optimization fields does not require Codex catalog restart
+    const clampedSave = saveCustomPromptProfile(coreHome, {
+      id: "opt-ops",
+      name: "Opt Ops",
+      baseProfile: "compact",
+      exposeAsModel: true,
+      deduplicateContext: true,
+      compactRetainedUserChars: 999_999,
+      maxToolResultChars: -50,
+      thinContextRetrieval: false,
+    });
+    assert.equal(clampedSave.catalogChanged, false);
+    profile = clampedSave.snapshot.profiles.find(p => p.id === "opt-ops");
+    assert.equal(profile.deduplicateContext, true);
+    assert.equal(profile.compactRetainedUserChars, 80_000);
+    assert.equal(profile.maxToolResultChars, 0);
+    assert.equal(profile.thinContextRetrieval, undefined);
+
+    // Clearing fields drops undefined / null / empty strings
+    const clearedSave = saveCustomPromptProfile(coreHome, {
+      id: "opt-ops",
+      name: "Opt Ops",
+      baseProfile: "compact",
+      exposeAsModel: true,
+      deduplicateContext: false,
+      compactRetainedUserChars: "",
+      maxToolResultChars: null,
+      thinContextRetrieval: undefined,
+    });
+    profile = clearedSave.snapshot.profiles.find(p => p.id === "opt-ops");
+    assert.equal("deduplicateContext" in profile, false);
+    assert.equal("compactRetainedUserChars" in profile, false);
+    assert.equal("maxToolResultChars" in profile, false);
+    assert.equal("thinContextRetrieval" in profile, false);
+
+    // Direct JSON edits on disk are sanitized and clamped on read
+    const filePath = getPromptProfilesFilePath(coreHome);
+    fs.writeFileSync(filePath, JSON.stringify({
+      version: 1,
+      defaultProfileId: "opt-ops",
+      profiles: [
+        {
+          id: "opt-ops",
+          name: "Opt Ops",
+          baseProfile: "compact",
+          exposeAsModel: true,
+          deduplicateContext: "yes",
+          compactRetainedUserChars: -10,
+          maxToolResultChars: 500_000,
+          thinContextRetrieval: true,
+        },
+        {
+          id: "opt-empty",
+          name: "Opt Empty",
+          baseProfile: "standard",
+          exposeAsModel: false,
+          deduplicateContext: null,
+          compactRetainedUserChars: "",
+          maxToolResultChars: null,
+          thinContextRetrieval: false,
+        },
+      ],
+    }, null, 2), "utf8");
+
+    const reloaded = loadPromptProfilesSnapshot(coreHome);
+    const reloadedOps = reloaded.profiles.find(p => p.id === "opt-ops");
+    assert.equal(reloadedOps.deduplicateContext, undefined);
+    assert.equal(reloadedOps.compactRetainedUserChars, 0);
+    assert.equal(reloadedOps.maxToolResultChars, 200_000);
+    assert.equal(reloadedOps.thinContextRetrieval, true);
+
+    const reloadedEmpty = reloaded.profiles.find(p => p.id === "opt-empty");
+    assert.equal("deduplicateContext" in reloadedEmpty, false);
+    assert.equal("compactRetainedUserChars" in reloadedEmpty, false);
+    assert.equal("maxToolResultChars" in reloadedEmpty, false);
+    assert.equal("thinContextRetrieval" in reloadedEmpty, false);
   } finally {
     fs.rmSync(coreHome, { recursive: true, force: true });
   }

@@ -46,6 +46,10 @@ export interface PromptProfile {
   contextPreset?: PromptProfileContextPreset;
   contextWindow?: number;
   autoCompactTokenLimit?: number;
+  deduplicateContext?: boolean;
+  compactRetainedUserChars?: number;
+  maxToolResultChars?: number;
+  thinContextRetrieval?: boolean;
   sharedContract?: string;
   transportContract?: string;
   answerContract?: string;
@@ -53,6 +57,8 @@ export interface PromptProfile {
   mcpInstructions?: string;
   builtIn?: boolean;
 }
+
+export type PromptProfileInput = Omit<PromptProfile, "builtIn">;
 
 export interface PromptProfileBaseDefaults {
   slimResumePrompt: boolean;
@@ -318,7 +324,7 @@ export interface LauncherApi {
   setTemporaryChats(enabled: boolean): Promise<LauncherState>;
   setZeroRiskPro(enabled: boolean): Promise<LauncherState>;
   listPromptProfiles(): Promise<PromptProfilesSnapshot>;
-  savePromptProfile(profile: Omit<PromptProfile, "builtIn">): Promise<PromptProfilesSnapshot & { state: LauncherState }>;
+  savePromptProfile(profile: PromptProfileInput): Promise<PromptProfilesSnapshot & { state: LauncherState }>;
   deletePromptProfile(id: string): Promise<PromptProfilesSnapshot & { state: LauncherState }>;
   setDefaultPromptProfile(id: string): Promise<PromptProfilesSnapshot>;
   setBrowserInteractionMode(mode: BrowserInteractionMode): Promise<{

@@ -10,6 +10,10 @@ const PROMPT_PROFILE_CONTEXT_WINDOW_MIN = 16_000;
 const PROMPT_PROFILE_CONTEXT_WINDOW_MAX = 1_050_000;
 const PROMPT_PROFILE_AUTO_COMPACT_MIN = 8_000;
 const PROMPT_PROFILE_AUTO_COMPACT_HEADROOM = 1_000;
+const PROMPT_PROFILE_COMPACT_RETAINED_USER_CHARS_MIN = 0;
+const PROMPT_PROFILE_COMPACT_RETAINED_USER_CHARS_MAX = 80_000;
+const PROMPT_PROFILE_MAX_TOOL_RESULT_CHARS_MIN = 0;
+const PROMPT_PROFILE_MAX_TOOL_RESULT_CHARS_MAX = 200_000;
 const PROMPT_PROFILE_CONTEXT_PRESET_LIMITS = Object.freeze({
   instant: Object.freeze({ contextWindow: 41_000, autoCompactTokenLimit: 32_000 }),
   thinking: Object.freeze({ contextWindow: 90_000, autoCompactTokenLimit: 80_000 }),
@@ -130,6 +134,49 @@ function optionalNonEmptyString(value) {
   return value.trim().length > 0 ? value : undefined;
 }
 
+function sanitizeBoundedInt(value, min, max) {
+  if (value === undefined || value === null) return undefined;
+  let num;
+  if (typeof value === "number") {
+    num = value;
+  } else if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed.length === 0) return undefined;
+    num = Number(trimmed);
+  } else {
+    return undefined;
+  }
+  if (!Number.isFinite(num)) return undefined;
+  return Math.max(min, Math.min(max, Math.trunc(num)));
+}
+
+function normalizeContextOptimizationFields(raw) {
+  const result = {};
+  if (raw.deduplicateContext === true) {
+    result.deduplicateContext = true;
+  }
+  const compactRetainedUserChars = sanitizeBoundedInt(
+    raw.compactRetainedUserChars,
+    PROMPT_PROFILE_COMPACT_RETAINED_USER_CHARS_MIN,
+    PROMPT_PROFILE_COMPACT_RETAINED_USER_CHARS_MAX,
+  );
+  if (compactRetainedUserChars !== undefined) {
+    result.compactRetainedUserChars = compactRetainedUserChars;
+  }
+  const maxToolResultChars = sanitizeBoundedInt(
+    raw.maxToolResultChars,
+    PROMPT_PROFILE_MAX_TOOL_RESULT_CHARS_MIN,
+    PROMPT_PROFILE_MAX_TOOL_RESULT_CHARS_MAX,
+  );
+  if (maxToolResultChars !== undefined) {
+    result.maxToolResultChars = maxToolResultChars;
+  }
+  if (raw.thinContextRetrieval === true) {
+    result.thinContextRetrieval = true;
+  }
+  return result;
+}
+
 function defaultAutoCompactTokenLimit(contextWindow) {
   return Math.max(
     PROMPT_PROFILE_AUTO_COMPACT_MIN,
@@ -234,6 +281,7 @@ function normalizeCustomProfile(raw) {
     slimResumePrompt: typeof raw.slimResumePrompt === "boolean" ? raw.slimResumePrompt : baseProfile === "compact",
     slimCompactionPrompt: typeof raw.slimCompactionPrompt === "boolean" ? raw.slimCompactionPrompt : baseProfile === "compact",
     ...normalizeContextFields(raw),
+    ...normalizeContextOptimizationFields(raw),
   };
   for (const field of ["sharedContract", "transportContract", "answerContract", "compactPrompt", "mcpInstructions"]) {
     const val = optionalNonEmptyString(raw[field]);
@@ -304,6 +352,7 @@ function validateCustomProfileInput(input) {
     slimResumePrompt: typeof input.slimResumePrompt === "boolean" ? input.slimResumePrompt : baseProfile === "compact",
     slimCompactionPrompt: typeof input.slimCompactionPrompt === "boolean" ? input.slimCompactionPrompt : baseProfile === "compact",
     ...validateContextFieldsInput(input),
+    ...normalizeContextOptimizationFields(input),
   };
   for (const field of ["sharedContract", "transportContract", "answerContract", "compactPrompt", "mcpInstructions"]) {
     const val = optionalNonEmptyString(input[field]);
@@ -382,10 +431,14 @@ module.exports = {
   COMPACT_PROFILE,
   PROMPT_PROFILE_AUTO_COMPACT_HEADROOM,
   PROMPT_PROFILE_AUTO_COMPACT_MIN,
+  PROMPT_PROFILE_COMPACT_RETAINED_USER_CHARS_MAX,
+  PROMPT_PROFILE_COMPACT_RETAINED_USER_CHARS_MIN,
   PROMPT_PROFILE_CONTEXT_PRESETS,
   PROMPT_PROFILE_CONTEXT_PRESET_LIMITS,
   PROMPT_PROFILE_CONTEXT_WINDOW_MAX,
   PROMPT_PROFILE_CONTEXT_WINDOW_MIN,
+  PROMPT_PROFILE_MAX_TOOL_RESULT_CHARS_MAX,
+  PROMPT_PROFILE_MAX_TOOL_RESULT_CHARS_MIN,
   STANDARD_PROFILE,
   defaultAutoCompactTokenLimit,
   deleteCustomPromptProfile,

@@ -2984,6 +2984,10 @@ const PROMPT_CONTEXT_WINDOW_MIN = 16_000;
 const PROMPT_CONTEXT_WINDOW_MAX = 1_050_000;
 const PROMPT_AUTO_COMPACT_MIN = 8_000;
 const PROMPT_AUTO_COMPACT_HEADROOM = 1_000;
+const PROMPT_COMPACT_RETAINED_USER_CHARS_MIN = 0;
+const PROMPT_COMPACT_RETAINED_USER_CHARS_MAX = 80_000;
+const PROMPT_MAX_TOOL_RESULT_CHARS_MIN = 0;
+const PROMPT_MAX_TOOL_RESULT_CHARS_MAX = 200_000;
 
 const PROMPT_OVERRIDE_FIELDS = [
   "sharedContract",
@@ -2997,6 +3001,39 @@ type PromptOverrideField = typeof PROMPT_OVERRIDE_FIELDS[number];
 
 function formatTokenCountK(tokens: number): string {
   return tokens >= 1000 ? `${Math.round(tokens / 1000)}k` : String(tokens);
+}
+
+function clampOptionalInt(value: number | undefined, min: number, max: number): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+  return Math.max(min, Math.min(max, Math.trunc(value)));
+}
+
+function resolveProfileOptimizationBadges(
+  profile: Pick<
+    PromptProfile,
+    "deduplicateContext" | "thinContextRetrieval" | "compactRetainedUserChars" | "maxToolResultChars"
+  >,
+  copy: Copy,
+): string[] {
+  const badges: string[] = [];
+  if (profile.deduplicateContext) {
+    badges.push(copy.promptProfileBadgeDedup);
+  }
+  if (profile.thinContextRetrieval) {
+    badges.push(copy.promptProfileBadgeThinRetrieval);
+  }
+  if (typeof profile.compactRetainedUserChars === "number") {
+    const formatted = profile.compactRetainedUserChars === 0
+      ? "0"
+      : formatTokenCountK(profile.compactRetainedUserChars);
+    badges.push(copy.promptProfileBadgeRetainedBudget.replace("{chars}", () => formatted));
+  }
+  if (typeof profile.maxToolResultChars === "number" && profile.maxToolResultChars > 0) {
+    badges.push(
+      copy.promptProfileBadgeToolCap.replace("{chars}", () => formatTokenCountK(profile.maxToolResultChars!)),
+    );
+  }
+  return badges;
 }
 
 function resolveProfileContextSummary(
@@ -3052,6 +3089,10 @@ function emptyProfileDraft(
     slimResumePrompt: base?.slimResumePrompt ?? true,
     slimCompactionPrompt: base?.slimCompactionPrompt ?? true,
     contextPreset: "inherit",
+    deduplicateContext: false,
+    thinContextRetrieval: false,
+    compactRetainedUserChars: undefined,
+    maxToolResultChars: undefined,
     sharedContract: base?.sharedContract ?? "",
     transportContract: base?.transportContract ?? "",
     answerContract: base?.answerContract ?? "",
@@ -3086,6 +3127,7 @@ function PromptExpertPreview({
   const totalChars = sections.reduce((sum, item) => sum + item.text.length, 0);
   const approxTokens = Math.ceil(totalChars / 4);
   const contextSummary = resolveProfileContextSummary(profile, copy);
+  const optimizationBadges = resolveProfileOptimizationBadges(profile, copy);
 
   return (
     <div className="prompt-expert-panel">
@@ -3097,6 +3139,12 @@ function PromptExpertPreview({
           <code>slimCompactionPrompt={profile.slimCompactionPrompt ? copy.promptProfileExpertOn : copy.promptProfileExpertOff}</code>
           {" · "}
           {copy.promptProfileExpertContext}: <code>{contextSummary}</code>
+          {optimizationBadges.length > 0 ? (
+            <>
+              {" · "}
+              {copy.promptProfileExpertOptimization}: <code>{optimizationBadges.join(", ")}</code>
+            </>
+          ) : null}
         </span>
         <span className="prompt-expert-size">
           {copy.promptProfileExpertSize
@@ -3182,6 +3230,16 @@ function PromptProfilesSection({
       const compactPrompt = overrideOrUndefined("compactPrompt");
       const mcpInstructions = overrideOrUndefined("mcpInstructions");
       const preset = editing.contextPreset ?? "inherit";
+      const compactRetainedUserChars = clampOptionalInt(
+        editing.compactRetainedUserChars,
+        PROMPT_COMPACT_RETAINED_USER_CHARS_MIN,
+        PROMPT_COMPACT_RETAINED_USER_CHARS_MAX,
+      );
+      const maxToolResultChars = clampOptionalInt(
+        editing.maxToolResultChars,
+        PROMPT_MAX_TOOL_RESULT_CHARS_MIN,
+        PROMPT_MAX_TOOL_RESULT_CHARS_MAX,
+      );
       const payload: Omit<PromptProfile, "builtIn"> = {
         id: editing.id,
         name: editing.name,
@@ -3198,6 +3256,10 @@ function PromptProfilesSection({
                 : {}),
             }
           : {}),
+        ...(editing.deduplicateContext ? { deduplicateContext: true } : {}),
+        ...(compactRetainedUserChars !== undefined ? { compactRetainedUserChars } : {}),
+        ...(maxToolResultChars !== undefined ? { maxToolResultChars } : {}),
+        ...(editing.thinContextRetrieval ? { thinContextRetrieval: true } : {}),
         ...(sharedContract !== undefined ? { sharedContract } : {}),
         ...(transportContract !== undefined ? { transportContract } : {}),
         ...(answerContract !== undefined ? { answerContract } : {}),
@@ -3341,6 +3403,7 @@ function PromptProfilesSection({
       <div className="prompt-profile-list">
         {profiles.map((profile) => {
           const isExpanded = expandedProfileId === profile.id;
+          const optimizationBadges = !profile.builtIn ? resolveProfileOptimizationBadges(profile, copy) : [];
           return (
             <div className="prompt-profile-item-wrap" key={profile.id}>
               <div className="prompt-profile-item">
@@ -3352,6 +3415,13 @@ function PromptProfilesSection({
                 {` · ${resolveProfileContextSummary(profile, copy)}`}
                 {profile.exposeAsModel ? ` · ${copy.promptProfileModelRoutePrefix} chatgpt-web/zero-risk/${profile.id}` : ""}
               </small>
+              {optimizationBadges.length > 0 ? (
+                <div className="prompt-profile-badges">
+                  {optimizationBadges.map((badge) => (
+                    <span className="prompt-expert-badge" key={badge}>{badge}</span>
+                  ))}
+                </div>
+              ) : null}
             </div>
             <div className="manual-turn-actions">
               {baseDefaults ? (
@@ -3380,6 +3450,10 @@ function PromptProfilesSection({
                         contextPreset: profile.contextPreset ?? "inherit",
                         contextWindow: profile.contextWindow,
                         autoCompactTokenLimit: profile.autoCompactTokenLimit,
+                        deduplicateContext: profile.deduplicateContext ?? false,
+                        thinContextRetrieval: profile.thinContextRetrieval ?? false,
+                        compactRetainedUserChars: profile.compactRetainedUserChars,
+                        maxToolResultChars: profile.maxToolResultChars,
                         sharedContract: profile.sharedContract?.trim() ? profile.sharedContract : (base?.sharedContract ?? ""),
                         transportContract: profile.transportContract?.trim() ? profile.transportContract : (base?.transportContract ?? ""),
                         answerContract: profile.answerContract?.trim() ? profile.answerContract : (base?.answerContract ?? ""),
@@ -3567,6 +3641,79 @@ function PromptProfilesSection({
               </label>
             </div>
           ) : null}
+          <div className="prompt-profile-optimization-group">
+            <span className="prompt-profile-optimization-title">{copy.promptProfileContextOptimization}</span>
+            <div className="prompt-profile-checkbox-group">
+              <label className="prompt-profile-checkbox">
+                <input
+                  checked={editing.deduplicateContext === true}
+                  disabled={busy}
+                  onChange={(event) => setEditing({ ...editing, deduplicateContext: event.target.checked })}
+                  type="checkbox"
+                />
+                <span>{copy.promptProfileDeduplicateContext}</span>
+              </label>
+              <small className="prompt-profile-hint">{copy.promptProfileDeduplicateContextHint}</small>
+            </div>
+            <div className="prompt-profile-checkbox-group">
+              <label className="prompt-profile-checkbox">
+                <input
+                  checked={editing.thinContextRetrieval === true}
+                  disabled={busy}
+                  onChange={(event) => setEditing({ ...editing, thinContextRetrieval: event.target.checked })}
+                  type="checkbox"
+                />
+                <span>{copy.promptProfileThinContextRetrieval}</span>
+              </label>
+              <small className="prompt-profile-hint">{copy.promptProfileThinContextRetrievalHint}</small>
+            </div>
+            <div className="prompt-profile-context-grid">
+              <label className="prompt-profile-field">
+                <span>{copy.promptProfileCompactRetainedUserChars}</span>
+                <input
+                  aria-label={copy.promptProfileCompactRetainedUserChars}
+                  disabled={busy}
+                  max={PROMPT_COMPACT_RETAINED_USER_CHARS_MAX}
+                  min={PROMPT_COMPACT_RETAINED_USER_CHARS_MIN}
+                  onChange={(event) => {
+                    const raw = event.target.value;
+                    const parsed = raw === "" ? undefined : Number.parseInt(raw, 10);
+                    setEditing({
+                      ...editing,
+                      compactRetainedUserChars: Number.isNaN(parsed) ? undefined : parsed,
+                    });
+                  }}
+                  placeholder={copy.promptProfileCompactRetainedUserCharsPlaceholder}
+                  step={1000}
+                  type="number"
+                  value={editing.compactRetainedUserChars ?? ""}
+                />
+                <small className="prompt-profile-hint">{copy.promptProfileCompactRetainedUserCharsHint}</small>
+              </label>
+              <label className="prompt-profile-field">
+                <span>{copy.promptProfileMaxToolResultChars}</span>
+                <input
+                  aria-label={copy.promptProfileMaxToolResultChars}
+                  disabled={busy}
+                  max={PROMPT_MAX_TOOL_RESULT_CHARS_MAX}
+                  min={PROMPT_MAX_TOOL_RESULT_CHARS_MIN}
+                  onChange={(event) => {
+                    const raw = event.target.value;
+                    const parsed = raw === "" ? undefined : Number.parseInt(raw, 10);
+                    setEditing({
+                      ...editing,
+                      maxToolResultChars: Number.isNaN(parsed) ? undefined : parsed,
+                    });
+                  }}
+                  placeholder={copy.promptProfileMaxToolResultCharsPlaceholder}
+                  step={1000}
+                  type="number"
+                  value={editing.maxToolResultChars ?? ""}
+                />
+                <small className="prompt-profile-hint">{copy.promptProfileMaxToolResultCharsHint}</small>
+              </label>
+            </div>
+          </div>
           <div className="prompt-profile-checkbox-group">
             <label className="prompt-profile-checkbox">
               <input

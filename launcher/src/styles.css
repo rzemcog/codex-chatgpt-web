@@ -3409,6 +3409,28 @@ code {
   font-size: var(--text-xs);
   line-height: 1.45;
 }
+.prompt-profile-optimization-group {
+  display: grid;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-background-surface);
+}
+.prompt-profile-optimization-title {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+.prompt-profile-optimization-group .prompt-profile-field .prompt-profile-hint {
+  margin-left: 0;
+}
+.prompt-profile-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
 .prompt-profile-editor-tools {
   display: flex;
   flex-wrap: wrap;
