@@ -725,9 +725,10 @@ export async function responseRequest(
     // previous checkpoint, but must not substitute its recovered delegation here.
     // A child can have only parent instructions and contextual user items. Use the canonical
     // instruction classifier: retained user-role content need not contain a human source.
+    const activeProfile = resolvePromptProfile(parsed._promptProfileId ?? getDefaultPromptProfileId());
     const v1Source = findChatGptCompactionSourceRevision({
       ...parsed,
-      _rawBody: { ...body, input: buildCompactV1Output(extractCompactUserMessages(body.input), summary) },
+      _rawBody: { ...body, input: buildCompactV1Output(extractCompactUserMessages(body.input), summary, activeProfile.compactRetainedUserChars) },
     }, { recoverCheckpoint: false });
     rememberCompactionContinuation(parsed, identity, v1Source ? [source, v1Source] : [source], summary);
   };
@@ -967,7 +968,12 @@ export async function compactRequest(
   if (!summary?.trim()) {
     return formatErrorResponse(502, "invalid_response_error", "Compaction turn produced an empty summary");
   }
-  return Response.json({ output: buildCompactV1Output(extractCompactUserMessages(input), summary) });
+  const activeProfile = resolvePromptProfile(
+    (route.interactionMode === "manual" ? route.promptProfileId : undefined) ?? getDefaultPromptProfileId(),
+  );
+  return Response.json({
+    output: buildCompactV1Output(extractCompactUserMessages(input), summary, activeProfile.compactRetainedUserChars),
+  });
 }
 
 export function startServer(

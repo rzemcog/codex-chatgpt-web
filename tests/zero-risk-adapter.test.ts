@@ -673,3 +673,119 @@ test("Zero Risk normal, retained, and compaction prompts explicitly require code
   expect(compaction.text).toContain("Do not call local work tools or ChatGPT-native tools; use only the selected Zero Risk plugin's codex_turn_start and codex_turn_complete with the request_id below.");
   expect(compaction.text).toContain("Call codex_turn_start with the request_id above, then deliver the checkpoint summary via codex_turn_complete. Writing the summary only in chat does NOT finish compaction.");
 });
+
+test("Zero Risk MCP truncates tool results above maxToolResultChars and serves codex_context_read", async () => {
+  const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+  const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+  const { createChatGptMcpServer, truncateBrokerToolResult } = await import("../src/adapters/chatgpt-web/mcp-server");
+
+  // 1. Direct truncation helper check
+  const huge = `${"HEAD_".repeat(400)}${"TAIL_".repeat(400)}`;
+  const truncated = truncateBrokerToolResult({
+    content: [{ type: "text", text: JSON.stringify({ output: huge, exit_code: 0 }) }],
+  }, 1_000);
+  const truncatedText = (truncated.content[0] as { text: string }).text;
+  expect(truncatedText).toContain("truncated");
+  expect(truncatedText).toContain("Zero Risk maxToolResultChars=1000");
+  expect(truncatedText).toContain("HEAD_");
+  expect(truncatedText).toContain("TAIL_");
+
+  // 2. End-to-end MCP server with TurnBroker for codex_context_read and codex_exec truncation
+  const config = provider("mcp-context-read");
+  const socketPath = config.chatgptWeb!.brokerSocketPath!;
+  const broker = TurnBroker.forSocket(socketPath);
+  const surfaceNonce = "nonce_12345678901234567890";
+  const mcpServer = createChatGptMcpServer({ brokerSocketPath: socketPath, contract: "safe" });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "test-client", version: "1.0.0" });
+
+  try {
+    const token = await broker.registerSafe(
+      {
+        cwd: process.cwd(),
+        roots: [process.cwd()],
+        writableRoots: [process.cwd()],
+        sandboxPolicy: { type: "workspaceWrite", writableRoots: [process.cwd()], networkAccess: false },
+        tools: [{
+          name: "exec_command",
+          description: "Run command",
+          parameters: { type: "object", properties: { cmd: { type: "string" } } },
+        }],
+      },
+      surfaceNonce,
+      60_000,
+      "trace_mcp_ctx",
+      false,
+      {
+        maxToolResultChars: 500,
+        conversationKey: "conv_key_1",
+        deferredContextRecords: [
+          {
+            id: "sys_0",
+            role: "system",
+            label: "System prompt",
+            chars: 25,
+            content: "System Alpha Beta Gamma.",
+          },
+          {
+            id: "ctx_0",
+            role: "developer",
+            label: "Dev instructions",
+            chars: 38,
+            content: "Developer instructions with NeedleKey.",
+          },
+        ],
+      },
+    );
+    await broker.confirmSafeTurnSent(token, surfaceNonce);
+    await Promise.all([mcpServer.connect(serverTransport), client.connect(clientTransport)]);
+
+    const startRes = await client.callTool({ name: "codex_turn_start", arguments: { request_id: token } });
+    expect((startRes.structuredContent as { started: boolean }).started).toBe(true);
+
+    // Index listing (no ids, no query)
+    const indexRes = await client.callTool({ name: "codex_context_read", arguments: { request_id: token } });
+    const indexRecords = (indexRes.structuredContent as { records: Array<{ id: string; already_read: boolean }> }).records;
+    expect(indexRecords.map(r => r.id)).toEqual(["sys_0", "ctx_0"]);
+    expect(indexRecords.every(r => r.already_read === false)).toBe(true);
+
+    // Read by ids
+    const readRes = await client.callTool({ name: "codex_context_read", arguments: { request_id: token, ids: ["ctx_0"] } });
+    const readItems = (readRes.structuredContent as { records: Array<{ id: string; content?: string; truncated?: boolean }> }).records;
+    expect(readItems[0]).toMatchObject({ id: "ctx_0", truncated: false, content: "Developer instructions with NeedleKey." });
+
+    // Second read hits already_read guard
+    const dupRes = await client.callTool({ name: "codex_context_read", arguments: { request_id: token, ids: ["ctx_0"] } });
+    const dupItems = (dupRes.structuredContent as { records: Array<{ id: string; status?: string }> }).records;
+    expect(dupItems[0]!.status).toBe("already_read");
+
+    // force: true overrides already_read guard
+    const forceRes = await client.callTool({ name: "codex_context_read", arguments: { request_id: token, ids: ["ctx_0"], force: true } });
+    const forceItems = (forceRes.structuredContent as { records: Array<{ id: string; content?: string }> }).records;
+    expect(forceItems[0]!.content).toBe("Developer instructions with NeedleKey.");
+
+    // query search (case-insensitive)
+    const queryRes = await client.callTool({ name: "codex_context_read", arguments: { request_id: token, query: "needlekey" } });
+    const queryResults = (queryRes.structuredContent as { results: Array<{ id: string; matches: string[] }> }).results;
+    expect(queryResults).toHaveLength(1);
+    expect(queryResults[0]!.id).toBe("ctx_0");
+    expect(queryResults[0]!.matches[0]).toContain("NeedleKey");
+
+    // codex_exec truncation via broker
+    const batchPromise = broker.nextToolBatch(token);
+    const execPromise = client.callTool({ name: "codex_exec", arguments: { request_id: token, cmd: "echo huge" } });
+    const batch = await batchPromise;
+    expect(batch).toHaveLength(1);
+    broker.completeTool(token, batch[0]!.callId, {
+      content: [{ type: "text", text: "X".repeat(2_000) }],
+    });
+    const execRes = await execPromise;
+    const execText = ((execRes.content as Array<{ text: string }>)[0]!).text;
+    expect(execText).toContain("Zero Risk maxToolResultChars=500");
+    expect(execText.length).toBeLessThan(2_000);
+  } finally {
+    await client.close().catch(() => {});
+    await mcpServer.close().catch(() => {});
+    await broker.close();
+  }
+});

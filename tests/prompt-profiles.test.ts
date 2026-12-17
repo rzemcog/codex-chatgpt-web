@@ -2,12 +2,14 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { compileChatGptWebPrompt } from "../src/adapters/chatgpt-web/prompt";
+import { compileChatGptWebPrompt, deduplicateContextMessages } from "../src/adapters/chatgpt-web/prompt";
 import {
   COMPACT_PROMPT_PROFILE,
   getDefaultPromptProfileId,
   listExposedModelPromptProfiles,
   loadPromptProfilesConfig,
+  PROMPT_PROFILE_COMPACT_RETAINED_USER_CHARS_MAX,
+  PROMPT_PROFILE_MAX_TOOL_RESULT_CHARS_MAX,
   resolveActiveMcpInstructions,
   resolvePromptProfile,
   savePromptProfilesConfig,
@@ -30,7 +32,7 @@ import {
 } from "../src/chatgpt-web-models";
 import { defaultConfig } from "../src/config";
 import { augmentNativeModelCatalog } from "../src/model-catalog";
-import { COMPACT_PROMPT, resolveCompactPrompt } from "../src/responses/compaction";
+import { buildCompactV1Output, COMPACT_PROMPT, resolveCompactPrompt, SUMMARY_PREFIX } from "../src/responses/compaction";
 import { routeChatGptWebRequest } from "../src/server";
 import type { CodexParsedRequest } from "../src/types";
 
@@ -365,5 +367,142 @@ describe("prompt profiles", () => {
     expect(resolved.contextPreset).toBeUndefined();
     expect(resolved.contextWindow).toBeUndefined();
     expect(resolved.autoCompactTokenLimit).toBeUndefined();
+  });
+
+  test("validates and clamps new prompt profile optimization fields on save and load", () => {
+    createTempHome();
+    savePromptProfilesConfig({
+      version: 1,
+      defaultProfileId: "opt",
+      profiles: [{
+        id: "opt",
+        name: "Optimized",
+        baseProfile: "compact",
+        exposeAsModel: true,
+        slimResumePrompt: true,
+        slimCompactionPrompt: true,
+        deduplicateContext: true,
+        compactRetainedUserChars: 999_999,
+        maxToolResultChars: -50,
+        thinContextRetrieval: true,
+      }],
+    });
+    const resolved = resolvePromptProfile("opt");
+    expect(resolved.deduplicateContext).toBe(true);
+    expect(resolved.compactRetainedUserChars).toBe(PROMPT_PROFILE_COMPACT_RETAINED_USER_CHARS_MAX);
+    expect(resolved.maxToolResultChars).toBe(0);
+    expect(resolved.thinContextRetrieval).toBe(true);
+    expect(PROMPT_PROFILE_MAX_TOOL_RESULT_CHARS_MAX).toBe(200_000);
+  });
+
+  test("buildCompactV1Output respects compactRetainedUserChars (0, 1000, and default 80_000)", () => {
+    const userMsg = (text: string) => ({ type: "message", role: "user", content: [{ type: "input_text", text }] });
+    const msgs = [userMsg("A".repeat(800)), userMsg("B".repeat(800))];
+
+    const zeroBudget = buildCompactV1Output(msgs, "summary text", 0);
+    expect(zeroBudget).toHaveLength(1);
+    expect((zeroBudget[0]!.content as Array<{ text: string }>)[0]!.text).toBe(`${SUMMARY_PREFIX}\nsummary text`);
+
+    const smallBudget = buildCompactV1Output(msgs, "summary text", 1_000);
+    expect(smallBudget).toHaveLength(3);
+    const smallTexts = smallBudget.slice(0, 2).map(m => (m.content as Array<{ text: string }>)[0]!.text);
+    expect(smallTexts.join("").length).toBe(1_000);
+    expect(smallTexts[1]).toBe("B".repeat(800));
+
+    const defaultBudget = buildCompactV1Output(msgs, "summary text");
+    expect(defaultBudget).toHaveLength(3);
+    expect((defaultBudget[0]!.content as Array<{ text: string }>)[0]!.text).toBe("A".repeat(800));
+  });
+
+  test("deduplicateContextMessages removes duplicate developer, skill, and operational blocks while preserving summaries and human turns", () => {
+    const summaryText = `${SUMMARY_PREFIX}\nCompacted earlier state.`;
+    const input = [
+      { role: "developer" as const, content: "Dev rule A", timestamp: 1 },
+      { role: "developer" as const, content: "Dev rule A", timestamp: 2 },
+      { role: "user" as const, origin: "codex_skill" as const, content: "Skill body", timestamp: 3 },
+      { role: "user" as const, origin: "codex_skill" as const, content: "Skill body", timestamp: 4 },
+      { role: "user" as const, content: summaryText, timestamp: 5 },
+      {
+        role: "user" as const,
+        content: "<environment_context>old env</environment_context>\n# AGENTS.md instructions for /repo\n<INSTRUCTIONS>\nv1\n</INSTRUCTIONS>\n\nHuman task 1",
+        timestamp: 6,
+      },
+      {
+        role: "developer" as const,
+        content: "<t3_code_instructions>old t3</t3_code_instructions>",
+        timestamp: 7,
+      },
+      {
+        role: "user" as const,
+        content: "<environment_context>new env</environment_context>\n<t3_code_instructions>new t3</t3_code_instructions>\n# AGENTS.md instructions for /repo\n<INSTRUCTIONS>\nv2\n</INSTRUCTIONS>\n\nHuman task 2",
+        timestamp: 8,
+      },
+    ];
+
+    const deduped = deduplicateContextMessages(input);
+    expect(deduped.filter(m => m.role === "developer" && m.content === "Dev rule A")).toHaveLength(1);
+    expect(deduped.filter(m => m.role === "user" && "origin" in m && m.origin === "codex_skill")).toHaveLength(1);
+    expect(deduped.some(m => m.role === "user" && m.content === summaryText)).toBe(true);
+    // Earlier developer message with only <t3_code_instructions> becomes empty and is dropped.
+    expect(deduped.some(m => m.role === "developer" && String(m.content).includes("old t3"))).toBe(false);
+    // Human turn 1 is preserved without its superseded env/AGENTS blocks.
+    const human1 = deduped.find(m => m.role === "user" && String(m.content).includes("Human task 1"));
+    expect(human1).toBeDefined();
+    expect(String(human1!.content)).toBe("Human task 1");
+    // Latest turn retains the newest operational blocks.
+    const human2 = deduped.find(m => m.role === "user" && String(m.content).includes("Human task 2"));
+    expect(String(human2!.content)).toContain("new env");
+    expect(String(human2!.content)).toContain("new t3");
+    expect(String(human2!.content)).toContain("v2");
+
+    // Standard profile keeps 100% original behavior (no deduplication, no thin retrieval).
+    const standardCompiled = compileChatGptWebPrompt({
+      modelId: "chatgpt-web-zero-risk",
+      stream: true,
+      options: {},
+      context: { messages: input },
+    }, capabilities, requestId, { manualControl: true, promptProfile: STANDARD_PROMPT_PROFILE });
+    expect(standardCompiled.text).toContain("old env");
+    expect(standardCompiled.text).toContain("old t3");
+    expect(standardCompiled.deferredContextRecords).toBeUndefined();
+  });
+
+  test("thinContextRetrieval offloads older large records and keeps summary and latest 2 messages inline", () => {
+    const thinProfile: PromptProfile = {
+      id: "thin-test",
+      name: "Thin Test",
+      baseProfile: "compact",
+      exposeAsModel: true,
+      slimResumePrompt: true,
+      slimCompactionPrompt: true,
+      thinContextRetrieval: true,
+    };
+    const bigSystem = `SYSTEM_LARGE_${"S".repeat(1_800)}`;
+    const bigOlderUser = `OLDER_LARGE_${"U".repeat(1_800)}`;
+    const summaryText = `${SUMMARY_PREFIX}\n${"C".repeat(1_800)}`;
+    const compiled = compileChatGptWebPrompt({
+      modelId: "chatgpt-web-zero-risk",
+      stream: true,
+      options: {},
+      context: {
+        systemPrompt: [bigSystem, "small system"],
+        messages: [
+          { role: "user", content: bigOlderUser, timestamp: 1 },
+          { role: "user", content: summaryText, timestamp: 2 },
+          { role: "assistant", content: [{ type: "text", text: "Previous reply" }], timestamp: 3 },
+          { role: "user", content: "Latest active user request", timestamp: 4 },
+        ],
+      },
+    }, capabilities, requestId, { manualControl: true, promptProfile: thinProfile });
+
+    expect(compiled.deferredContextRecords).toBeDefined();
+    expect(compiled.deferredContextRecords!.map(r => r.id)).toEqual(["sys_0", "ctx_0"]);
+    expect(compiled.text).toContain("<codex_deferred_context_index>");
+    expect(compiled.text).toContain("codex_context_read(request_id, { ids, query })");
+    expect(compiled.text).not.toContain(bigSystem);
+    expect(compiled.text).not.toContain(bigOlderUser);
+    expect(compiled.text).toContain("small system");
+    expect(compiled.text).toContain("CCCCCCCCCCCCCCCC");
+    expect(compiled.text).toContain("Latest active user request");
   });
 });

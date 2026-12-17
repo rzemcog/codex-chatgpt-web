@@ -24,6 +24,8 @@ export const PROMPT_PROFILE_CONTEXT_PRESET_LIMITS = {
 } as const;
 export const PROMPT_PROFILE_ID_PATTERN = /^[a-z0-9-]+$/;
 export const PROMPT_PROFILE_ID_MAX_LENGTH = 64;
+export const PROMPT_PROFILE_COMPACT_RETAINED_USER_CHARS_MAX = 80_000;
+export const PROMPT_PROFILE_MAX_TOOL_RESULT_CHARS_MAX = 200_000;
 
 export interface PromptProfile {
   id: string;
@@ -32,6 +34,10 @@ export interface PromptProfile {
   exposeAsModel: boolean;
   slimResumePrompt: boolean;
   slimCompactionPrompt: boolean;
+  deduplicateContext?: boolean;
+  compactRetainedUserChars?: number;
+  maxToolResultChars?: number;
+  thinContextRetrieval?: boolean;
   contextPreset?: PromptProfileContextPreset;
   contextWindow?: number;
   autoCompactTokenLimit?: number;
@@ -66,6 +72,7 @@ export const COMPACT_PROMPT_PROFILE: PromptProfile = {
   exposeAsModel: false,
   slimResumePrompt: true,
   slimCompactionPrompt: true,
+  deduplicateContext: true,
   builtIn: true,
 };
 
@@ -92,6 +99,11 @@ export function validatePromptProfileId(id: unknown): string {
 function optionalNonEmptyString(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   return value.trim().length > 0 ? value : undefined;
+}
+
+function clampOptionalInt(value: unknown, min: number, max: number): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+  return Math.min(max, Math.max(min, Math.trunc(value)));
 }
 
 export function defaultAutoCompactTokenLimit(contextWindow: number): number {
@@ -155,6 +167,16 @@ function normalizeCustomProfile(raw: unknown): PromptProfile | undefined {
   const baseProfile: BuiltInPromptProfileId = obj.baseProfile === "compact" ? "compact" : "standard";
   const name = typeof obj.name === "string" && obj.name.trim().length > 0 ? obj.name.trim() : obj.id;
   const contextFields = normalizeContextFields(obj);
+  const compactRetainedUserChars = clampOptionalInt(
+    obj.compactRetainedUserChars,
+    0,
+    PROMPT_PROFILE_COMPACT_RETAINED_USER_CHARS_MAX,
+  );
+  const maxToolResultChars = clampOptionalInt(
+    obj.maxToolResultChars,
+    0,
+    PROMPT_PROFILE_MAX_TOOL_RESULT_CHARS_MAX,
+  );
   return {
     id: obj.id,
     name,
@@ -162,6 +184,10 @@ function normalizeCustomProfile(raw: unknown): PromptProfile | undefined {
     exposeAsModel: obj.exposeAsModel !== false,
     slimResumePrompt: typeof obj.slimResumePrompt === "boolean" ? obj.slimResumePrompt : baseProfile === "compact",
     slimCompactionPrompt: typeof obj.slimCompactionPrompt === "boolean" ? obj.slimCompactionPrompt : baseProfile === "compact",
+    ...(typeof obj.deduplicateContext === "boolean" ? { deduplicateContext: obj.deduplicateContext } : {}),
+    ...(compactRetainedUserChars !== undefined ? { compactRetainedUserChars } : {}),
+    ...(maxToolResultChars !== undefined ? { maxToolResultChars } : {}),
+    ...(typeof obj.thinContextRetrieval === "boolean" ? { thinContextRetrieval: obj.thinContextRetrieval } : {}),
     ...contextFields,
     ...(optionalNonEmptyString(obj.sharedContract) !== undefined ? { sharedContract: optionalNonEmptyString(obj.sharedContract) } : {}),
     ...(optionalNonEmptyString(obj.transportContract) !== undefined ? { transportContract: optionalNonEmptyString(obj.transportContract) } : {}),
@@ -210,8 +236,31 @@ export function savePromptProfilesConfig(
   filePath = getPromptProfilesPath(),
 ): void {
   mkdirSync(dirname(filePath), { recursive: true });
+  const sanitized: PromptProfilesConfigFile = {
+    ...config,
+    profiles: config.profiles.map(profile => {
+      const compactRetainedUserChars = clampOptionalInt(
+        profile.compactRetainedUserChars,
+        0,
+        PROMPT_PROFILE_COMPACT_RETAINED_USER_CHARS_MAX,
+      );
+      const maxToolResultChars = clampOptionalInt(
+        profile.maxToolResultChars,
+        0,
+        PROMPT_PROFILE_MAX_TOOL_RESULT_CHARS_MAX,
+      );
+      const next: PromptProfile = { ...profile };
+      if (typeof profile.deduplicateContext !== "boolean") delete next.deduplicateContext;
+      if (compactRetainedUserChars !== undefined) next.compactRetainedUserChars = compactRetainedUserChars;
+      else delete next.compactRetainedUserChars;
+      if (maxToolResultChars !== undefined) next.maxToolResultChars = maxToolResultChars;
+      else delete next.maxToolResultChars;
+      if (typeof profile.thinContextRetrieval !== "boolean") delete next.thinContextRetrieval;
+      return next;
+    }),
+  };
   const tempPath = `${filePath}.${process.pid}.tmp`;
-  writeFileSync(tempPath, `${JSON.stringify(config, null, 2)}\n`, "utf8");
+  writeFileSync(tempPath, `${JSON.stringify(sanitized, null, 2)}\n`, "utf8");
   renameSync(tempPath, filePath);
 }
 

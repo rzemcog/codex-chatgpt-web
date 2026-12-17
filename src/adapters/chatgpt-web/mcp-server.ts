@@ -6,7 +6,7 @@ import { namespacedToolName, type CodexTool } from "../../types";
 import { VERSION } from "../../version";
 import type { ChatGptTurnEnvironment } from "./environment";
 import { CODEX_COMPACTION_CONTROL_WIRE_NAME } from "./native-compaction-control";
-import { callTurnBroker, TurnBrokerTimeoutError, type BrokerRetirementDiagnostics, type BrokerToolResult } from "./turn-broker";
+import { callTurnBroker, TurnBrokerTimeoutError, type BrokerRetirementDiagnostics, type BrokerToolResult, type SafeTurnOptions } from "./turn-broker";
 import { observeMcpToolCalls } from "./mcp-observation";
 import { resolveActiveMcpInstructions } from "./prompt-profiles";
 
@@ -14,6 +14,8 @@ interface ClaimedTurn {
   bindingId: string;
   activityId: string;
   environment: ChatGptTurnEnvironment & { expiresAt?: number };
+  safeOptions?: SafeTurnOptions;
+  traceId?: string;
 }
 
 export type ChatGptMcpContract = "native" | "safe";
@@ -26,6 +28,7 @@ const BRIDGE_TOOL_NAMES = new Set([
   "codex_view_image",
   "codex_tool_inventory",
   "codex_tool_call",
+  "codex_context_read",
   "codex_turn_complete",
 ]);
 
@@ -241,6 +244,65 @@ export function chatGptMcpInvocationTimeout(
     ? CHATGPT_WEB_MCP_INVOCATION_TIMEOUT_MS
     : Math.max(1, environment.expiresAt - now);
   return Math.min(CHATGPT_WEB_MCP_INVOCATION_TIMEOUT_MS, remaining);
+}
+
+function truncateStringForToolResult(value: string, limit: number): string {
+  if (value.length <= limit) return value;
+  const headChars = Math.floor(limit * 0.65);
+  const tailChars = Math.floor(limit * 0.30);
+  const omitted = value.length - headChars - tailChars;
+  if (omitted <= 0) return value;
+  const marker = `\n\n[... truncated ${omitted} chars by Zero Risk maxToolResultChars=${limit}; use narrower line ranges or smaller maxCharsPerItem ...]\n\n`;
+  return `${value.slice(0, headChars)}${marker}${value.slice(value.length - tailChars)}`;
+}
+
+function truncateToolResultValue(value: unknown, limit: number): unknown {
+  if (typeof value === "string") {
+    if (value.length <= limit) return value;
+    const trimmed = value.trimStart();
+    if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(value) as unknown;
+        if (parsed && typeof parsed === "object") {
+          const serialized = JSON.stringify(truncateToolResultValue(parsed, limit));
+          return serialized.length <= limit ? serialized : truncateStringForToolResult(serialized, limit);
+        }
+      } catch {
+        // Fall back to plain string truncation when text is not valid JSON.
+      }
+    }
+    return truncateStringForToolResult(value, limit);
+  }
+  if (Array.isArray(value)) {
+    return value.map(item => truncateToolResultValue(item, limit));
+  }
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      out[key] = truncateToolResultValue(entry, limit);
+    }
+    return out;
+  }
+  return value;
+}
+
+export function truncateBrokerToolResult(value: BrokerToolResult, maxToolResultChars?: number): BrokerToolResult {
+  if (!maxToolResultChars || maxToolResultChars <= 0) return value;
+  return {
+    ...value,
+    content: value.content.map(part => {
+      if (part && typeof part === "object" && !Array.isArray(part)) {
+        const record = part as Record<string, unknown>;
+        if (record.type === "text" && typeof record.text === "string") {
+          return { ...record, text: truncateToolResultValue(record.text, maxToolResultChars) as string };
+        }
+      }
+      return part;
+    }),
+    ...(value.structuredContent !== undefined && value.structuredContent !== null && typeof value.structuredContent === "object"
+      ? { structuredContent: truncateToolResultValue(value.structuredContent, maxToolResultChars) as Record<string, unknown> }
+      : {}),
+  };
 }
 
 function asMcpResult(value: BrokerToolResult) {
@@ -484,17 +546,35 @@ function execCommandGatewayProgram(
   ]);
 }
 
-export async function runChatGptMcpServer(options: {
+const MAX_CONTEXT_READ_CONVERSATIONS = 128;
+
+export function createChatGptMcpServer(options: {
   brokerSocketPath: string;
   contract?: ChatGptMcpContract;
   instructions?: string;
-}): Promise<void> {
+}): McpServer {
   const contract = options.contract ?? "native";
   const instructions = options.instructions?.trim() || resolveActiveMcpInstructions() || ZERO_RISK_MCP_INSTRUCTIONS;
   const server = new McpServer(
     { name: contract === "safe" ? "codex-safe" : "codex-native", version: VERSION },
     contract === "safe" ? { instructions } : undefined,
   );
+  const readRecordsByConversation = new Map<string, Set<string>>();
+  const readSetForConversation = (convKey: string): Set<string> => {
+    const existing = readRecordsByConversation.get(convKey);
+    if (existing) {
+      readRecordsByConversation.delete(convKey);
+      readRecordsByConversation.set(convKey, existing);
+      return existing;
+    }
+    if (readRecordsByConversation.size >= MAX_CONTEXT_READ_CONVERSATIONS) {
+      const oldestKey = readRecordsByConversation.keys().next().value;
+      if (oldestKey !== undefined) readRecordsByConversation.delete(oldestKey);
+    }
+    const created = new Set<string>();
+    readRecordsByConversation.set(convKey, created);
+    return created;
+  };
 
   const claimTurn = async (
     toolName: string,
@@ -594,6 +674,7 @@ export async function runChatGptMcpServer(options: {
     tool: CodexTool,
     payload: { arguments?: Record<string, unknown>; input?: string },
     signal?: AbortSignal,
+    maxToolResultChars?: number,
   ) => {
     const timeoutMs = chatGptMcpInvocationTimeout(bound);
     try {
@@ -604,7 +685,7 @@ export async function runChatGptMcpServer(options: {
         freeform: tool.freeform === true,
         ...(tool.freeform ? { input: payload.input ?? "" } : { arguments: payload.arguments ?? {} }),
       }, timeoutMs, signal);
-      return asMcpResult(response);
+      return asMcpResult(truncateBrokerToolResult(response, maxToolResultChars));
     } catch (error) {
       // A cancelled/timed-out MCP request no longer has a consumer for the native result. Revoke
       // the whole turn capability so the broker drops the pending invocation and every later call
@@ -651,6 +732,7 @@ export async function runChatGptMcpServer(options: {
     freeform: boolean,
     payload: { arguments?: Record<string, unknown>; input?: string },
     signal?: AbortSignal,
+    maxToolResultChars?: number,
   ) => {
     const gateway = execGateway(bound);
     if (!gateway) {
@@ -658,7 +740,7 @@ export async function runChatGptMcpServer(options: {
     }
     return invoke(bindingId, bound, gateway, {
       input: execGatewayProgram(nestedToolName, freeform, payload, bound.tools.map(wireName)),
-    }, signal);
+    }, signal, maxToolResultChars);
   };
 
   server.registerTool(
@@ -718,15 +800,17 @@ export async function runChatGptMcpServer(options: {
             }
           }
           const args = tool.name === "exec_command" ? execCommandArguments : shellCommandArguments;
-          return invoke(claimed.bindingId, bound, tool, { arguments: args }, extra.signal);
+          const resultCap = contract === "safe" ? claimed.safeOptions?.maxToolResultChars : undefined;
+          return invoke(claimed.bindingId, bound, tool, { arguments: args }, extra.signal, resultCap);
         }
         const gateway = execGateway(bound);
         if (!gateway) {
           throw new Error("This Codex turn did not advertise a native command tool or the native exec gateway");
         }
+        const resultCap = contract === "safe" ? claimed.safeOptions?.maxToolResultChars : undefined;
         return invoke(claimed.bindingId, bound, gateway, {
           input: execCommandGatewayProgram(execCommandArguments, shellCommandArguments),
-        }, extra.signal);
+        }, extra.signal, resultCap);
       },
     ),
   );
@@ -759,9 +843,10 @@ export async function runChatGptMcpServer(options: {
           ...(yield_time_ms !== undefined ? { yield_time_ms } : {}),
           ...(max_output_tokens !== undefined ? { max_output_tokens } : {}),
         } };
+        const resultCap = contract === "safe" ? claimed.safeOptions?.maxToolResultChars : undefined;
         return tool
-          ? invoke(claimed.bindingId, bound, tool, payload, extra.signal)
-          : invokeNestedNative(claimed.bindingId, bound, "write_stdin", false, payload, extra.signal);
+          ? invoke(claimed.bindingId, bound, tool, payload, extra.signal, resultCap)
+          : invokeNestedNative(claimed.bindingId, bound, "write_stdin", false, payload, extra.signal, resultCap);
       },
     ),
   );
@@ -981,28 +1066,139 @@ export async function runChatGptMcpServer(options: {
           }
           const invocationArguments = args ?? {};
           assertGatewayToolArguments(wire_name, invocationArguments);
+          const resultCap = contract === "safe" ? claimed.safeOptions?.maxToolResultChars : undefined;
           return invoke(claimed.bindingId, bound, gateway, {
             input: execGatewayProgram(wire_name, input !== undefined, {
               ...(input !== undefined ? { input } : { arguments: invocationArguments }),
             }, bound.tools.map(wireName)),
-          }, extra.signal);
+          }, extra.signal, resultCap);
         }
         if (tool.freeform) {
           if (input === undefined) throw new Error(`Freeform Codex tool ${wire_name} requires input`);
           if (args && Object.keys(args).length > 0) throw new Error(`Freeform Codex tool ${wire_name} does not accept arguments`);
+          const resultCap = contract === "safe" ? claimed.safeOptions?.maxToolResultChars : undefined;
           return invoke(claimed.bindingId, bound, tool, {
             input: tool === execGateway(bound) ? transportBoundRawExecProgram(input, wireName(tool)) : input,
-          }, extra.signal);
+          }, extra.signal, resultCap);
         }
         if (input !== undefined) throw new Error(`Function Codex tool ${wire_name} does not accept freeform input`);
         const invocationArguments = args ?? {};
         assertBrowserToolArguments(tool, invocationArguments);
-        return invoke(claimed.bindingId, bound, tool, { arguments: invocationArguments }, extra.signal);
+        const resultCap = contract === "safe" ? claimed.safeOptions?.maxToolResultChars : undefined;
+        return invoke(claimed.bindingId, bound, tool, { arguments: invocationArguments }, extra.signal, resultCap);
       });
     },
   );
 
   if (contract === "safe") {
+    server.registerTool(
+      "codex_context_read",
+      {
+        title: "Read deferred context records",
+        description: "Inspect or retrieve deferred context records listed in <codex_deferred_context_index> for the current Zero Risk request.",
+        inputSchema: {
+          request_id: turnTokenSchema,
+          ids: z.array(z.string().min(1).max(128)).max(50).optional(),
+          query: z.string().min(1).max(500).optional(),
+          offset: z.number().int().min(0).default(0),
+          max_chars: z.number().int().default(12_000),
+          force: z.boolean().default(false),
+        },
+        annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      },
+      async (input, extra) => withClaimedTurn(
+        "codex_context_read",
+        input.request_id,
+        extra,
+        claimed => {
+          const records = claimed.safeOptions?.deferredContextRecords ?? [];
+          const convKey = claimed.safeOptions?.conversationKey ?? claimed.traceId ?? input.request_id;
+          const readSet = readSetForConversation(convKey);
+          const maxChars = Math.min(30_000, Math.max(1_000, input.max_chars ?? 12_000));
+          const query = input.query?.trim();
+          const ids = input.ids;
+
+          if ((!ids || ids.length === 0) && !query) {
+            return result({
+              records: records.map(r => ({
+                id: r.id,
+                role: r.role,
+                label: r.label,
+                chars: r.chars,
+                already_read: readSet.has(r.id),
+              })),
+            });
+          }
+
+          if (query) {
+            const needle = query.toLowerCase();
+            let remainingBudget = maxChars;
+            const matchesByRecord: Array<{ id: string; role: string; label: string; matches: string[] }> = [];
+            for (const rec of records) {
+              if (remainingBudget <= 0) break;
+              const lower = rec.content.toLowerCase();
+              const excerpts: string[] = [];
+              let searchFrom = 0;
+              while (excerpts.length < 5 && remainingBudget > 0) {
+                const idx = lower.indexOf(needle, searchFrom);
+                if (idx < 0) break;
+                const start = Math.max(0, idx - 120);
+                const end = Math.min(rec.content.length, idx + needle.length + 120);
+                const excerpt = rec.content.slice(start, end);
+                if (excerpt.length > remainingBudget) {
+                  excerpts.push(excerpt.slice(0, remainingBudget));
+                  remainingBudget = 0;
+                  break;
+                }
+                excerpts.push(excerpt);
+                remainingBudget -= excerpt.length;
+                searchFrom = idx + needle.length;
+              }
+              if (excerpts.length > 0) {
+                matchesByRecord.push({ id: rec.id, role: rec.role, label: rec.label, matches: excerpts });
+              }
+            }
+            return result({ query, results: matchesByRecord });
+          }
+
+          const offset = input.offset ?? 0;
+          const force = input.force ?? false;
+          let remainingBudget = maxChars;
+          const items: Array<Record<string, unknown>> = [];
+          for (const id of ids!) {
+            const rec = records.find(r => r.id === id);
+            if (!rec) {
+              items.push({ id, status: "not_found" });
+              continue;
+            }
+            if (readSet.has(id) && !force && offset === 0) {
+              items.push({
+                id,
+                status: "already_read",
+                note: "Already delivered earlier in this conversation; pass query or force:true if needed.",
+              });
+              continue;
+            }
+            const slice = remainingBudget > 0 ? rec.content.slice(offset, offset + remainingBudget) : "";
+            const endReached = offset + slice.length >= rec.content.length;
+            const truncated = !endReached;
+            remainingBudget = Math.max(0, remainingBudget - slice.length);
+            if (endReached) readSet.add(id);
+            items.push({
+              id: rec.id,
+              role: rec.role,
+              label: rec.label,
+              total_chars: rec.chars,
+              offset,
+              truncated,
+              content: slice,
+            });
+          }
+          return result({ records: items });
+        },
+      ),
+    );
+
     server.registerTool(
       "codex_turn_complete",
       {
@@ -1030,5 +1226,14 @@ export async function runChatGptMcpServer(options: {
     );
   }
 
+  return server;
+}
+
+export async function runChatGptMcpServer(options: {
+  brokerSocketPath: string;
+  contract?: ChatGptMcpContract;
+  instructions?: string;
+}): Promise<void> {
+  const server = createChatGptMcpServer(options);
   await server.connect(observeMcpToolCalls(new StdioServerTransport(), BRIDGE_TOOL_NAMES));
 }

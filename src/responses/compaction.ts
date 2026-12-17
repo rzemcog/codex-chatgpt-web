@@ -191,10 +191,17 @@ function imageBlock(block: CompactContentBlock): boolean {
 export function buildCompactV1Output(
   userMessages: CompactMessageItem[],
   summary: string,
+  retainedCharBudget = COMPACT_V1_RETAINED_CHAR_BUDGET,
   maxImages = 10,
 ): CompactMessageItem[] {
+  // codex-rs compact.rs uses "{SUMMARY_PREFIX}\n{summary}" (single newline) and detects stored
+  // summaries by that exact prefix — keep the same shape.
+  const summaryText = summary.trim().length > 0 ? `${SUMMARY_PREFIX}\n${summary}` : "(no summary available)";
+  if (retainedCharBudget <= 0) {
+    return [compactUserMessageItem(summaryText)];
+  }
   const selected: CompactMessageItem[] = [];
-  let remaining = COMPACT_V1_RETAINED_CHAR_BUDGET;
+  let remaining = retainedCharBudget;
   let retainedImages = 0;
   for (let i = userMessages.length - 1; i >= 0 && (remaining > 0 || retainedImages < maxImages); i--) {
     const message = structuredClone(userMessages[i]!);
@@ -235,6 +242,5 @@ export function buildCompactV1Output(
   selected.reverse();
   // codex-rs compact.rs uses "{SUMMARY_PREFIX}\n{summary}" (single newline) and detects stored
   // summaries by that exact prefix — keep the same shape.
-  const summaryText = summary.trim().length > 0 ? `${SUMMARY_PREFIX}\n${summary}` : "(no summary available)";
   return [...selected, compactUserMessageItem(summaryText)];
 }

@@ -595,11 +595,14 @@ export function createChatGptWebAdapter(
       };
       const runManual = async (): Promise<string> => {
         try {
-          activeToken = await broker.registerSafe(environment, surfaceNonce, undefined, traceId);
-          observeCapabilityRetirement(activeToken, externalProgress);
           const promptProfile = resolvePromptProfile(
             checkpointInput.parsed._promptProfileId ?? getDefaultPromptProfileId(),
           );
+          activeToken = await broker.registerSafe(environment, surfaceNonce, undefined, traceId, false, {
+            ...(promptProfile.maxToolResultChars !== undefined ? { maxToolResultChars: promptProfile.maxToolResultChars } : {}),
+            ...(conversationKey ? { conversationKey } : {}),
+          });
+          observeCapabilityRetirement(activeToken, externalProgress);
           const compiled = compileChatGptWebPrompt(
             checkpointInput.parsed,
             turnCapabilities,
@@ -614,6 +617,10 @@ export function createChatGptWebAdapter(
               { manualControl: true, appName: provider.chatgptWeb?.appName, promptProfile, isRetainedResume: true },
             )
             : undefined;
+          const deferredContextRecords = compiled.deferredContextRecords ?? resumeCompiled?.deferredContextRecords;
+          if (deferredContextRecords && deferredContextRecords.length > 0) {
+            await broker.updateSafeOptions(activeToken, { deferredContextRecords });
+          }
           for (const candidate of [compiled, resumeCompiled]) {
             if (!candidate) continue;
             if (candidate.multipart) {

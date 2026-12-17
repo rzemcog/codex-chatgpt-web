@@ -31,6 +31,14 @@ export interface ChatGptWebPromptImage {
   detail?: string;
 }
 
+export interface DeferredContextRecord {
+  id: string;
+  role: string;
+  label: string;
+  chars: number;
+  content: string;
+}
+
 export interface CompiledChatGptWebPrompt {
   text: string;
   images: ChatGptWebPromptImage[];
@@ -43,6 +51,8 @@ export interface CompiledChatGptWebPrompt {
   trimmedCompactionMessages?: number;
   /** Numeric counts of the submitted context records, never their contents or identifiers. */
   contextTokenBreakdown?: ChatGptContextTokenBreakdown;
+  /** Offloaded context records when thinContextRetrieval is enabled. */
+  deferredContextRecords?: DeferredContextRecord[];
 }
 
 export type ChatGptContextTokenBreakdown = Partial<Record<
@@ -318,6 +328,190 @@ export function withoutSupersededModelSwitchContracts(messages: readonly CodexMe
     }
   }
   return messages.filter((_message, index) => !dropped.has(index));
+}
+
+const OPERATIONAL_BLOCK_PATTERN = new RegExp(
+  [
+    "<environment_context>[\\s\\S]*?<\\/environment_context>",
+    "<t3_code_instructions>[\\s\\S]*?<\\/t3_code_instructions>",
+    "<permissions instructions>[\\s\\S]*?<\\/permissions instructions>",
+    "<collaboration_mode>[\\s\\S]*?<\\/collaboration_mode>",
+    "# AGENTS\\.md instructions for [^\\r\\n]+(?:\\r?\\n[\\s\\S]*?<\\/INSTRUCTIONS>|[\\s\\S]*?(?=\\r?\\n# AGENTS\\.md instructions for |\\r?\\n<(?:environment_context|t3_code_instructions|permissions instructions|collaboration_mode)>|$))",
+  ].join("|"),
+  "g",
+);
+
+function operationalBlockKey(matchedText: string): string {
+  if (matchedText.startsWith("<environment_context>")) return "xml:environment_context";
+  if (matchedText.startsWith("<t3_code_instructions>")) return "xml:t3_code_instructions";
+  if (matchedText.startsWith("<permissions instructions>")) return "xml:permissions instructions";
+  if (matchedText.startsWith("<collaboration_mode>")) return "xml:collaboration_mode";
+  const agentsMatch = /^# AGENTS\.md instructions for ([^\r\n]+)/.exec(matchedText);
+  return `agents:${(agentsMatch?.[1] ?? "").trim()}`;
+}
+
+interface OperationalBlockMatch {
+  msgIndex: number;
+  partIndex: number;
+  start: number;
+  end: number;
+  key: string;
+}
+
+function stripTextRanges(text: string, ranges: Array<{ start: number; end: number }>): string {
+  if (ranges.length === 0) return text;
+  const sorted = [...ranges].sort((a, b) => a.start - b.start);
+  let out = "";
+  let cursor = 0;
+  for (const range of sorted) {
+    if (range.start > cursor) out += text.slice(cursor, range.start);
+    cursor = Math.max(cursor, range.end);
+  }
+  if (cursor < text.length) out += text.slice(cursor);
+  return out.replace(/\n{3,}/g, "\n\n").trim();
+}
+
+export function deduplicateContextMessages(messages: readonly CodexMessage[]): CodexMessage[] {
+  // Pass 1: keep only the last occurrence of identical developer or codex_skill messages.
+  const lastDeveloperByText = new Map<string, number>();
+  const lastSkillByText = new Map<string, number>();
+  for (let i = 0; i < messages.length; i += 1) {
+    const msg = messages[i]!;
+    const plain = plainMessageText(msg);
+    if (plain === undefined) continue;
+    const trimmed = plain.trim();
+    if (!trimmed) continue;
+    if (msg.role === "user" && isReadableCompactionSummaryText(plain)) continue;
+    if (msg.role === "developer") {
+      lastDeveloperByText.set(trimmed, i);
+    } else if (msg.role === "user" && msg.origin === "codex_skill") {
+      lastSkillByText.set(trimmed, i);
+    }
+  }
+
+  const afterPass1 = messages.filter((msg, i) => {
+    const plain = plainMessageText(msg);
+    if (plain === undefined) return true;
+    const trimmed = plain.trim();
+    if (!trimmed) return true;
+    if (msg.role === "user" && isReadableCompactionSummaryText(plain)) return true;
+    if (msg.role === "developer") return lastDeveloperByText.get(trimmed) === i;
+    if (msg.role === "user" && msg.origin === "codex_skill") return lastSkillByText.get(trimmed) === i;
+    return true;
+  });
+
+  // Pass 2: for versioned operational XML/header blocks, keep only the latest occurrence.
+  const allMatches: OperationalBlockMatch[] = [];
+  const latestByKey = new Map<string, OperationalBlockMatch>();
+  const scanText = (msgIndex: number, partIndex: number, text: string): void => {
+    OPERATIONAL_BLOCK_PATTERN.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = OPERATIONAL_BLOCK_PATTERN.exec(text)) !== null) {
+      const entry: OperationalBlockMatch = {
+        msgIndex,
+        partIndex,
+        start: match.index,
+        end: match.index + match[0].length,
+        key: operationalBlockKey(match[0]),
+      };
+      allMatches.push(entry);
+      latestByKey.set(entry.key, entry);
+    }
+  };
+
+  for (let i = 0; i < afterPass1.length; i += 1) {
+    const msg = afterPass1[i]!;
+    if (msg.role !== "developer" && msg.role !== "user") continue;
+    if (msg.role === "user" && isReadableCompactionSummaryText(plainMessageText(msg))) continue;
+    if (typeof msg.content === "string") {
+      scanText(i, -1, msg.content);
+    } else {
+      for (let p = 0; p < msg.content.length; p += 1) {
+        const part = msg.content[p]!;
+        if (part.type === "text") scanText(i, p, part.text);
+      }
+    }
+  }
+
+  if (allMatches.length === 0) return afterPass1;
+
+  const stripByTarget = new Map<string, Array<{ start: number; end: number }>>();
+  for (const m of allMatches) {
+    const latest = latestByKey.get(m.key);
+    if (latest && latest.msgIndex === m.msgIndex && latest.partIndex === m.partIndex && latest.start === m.start) {
+      continue;
+    }
+    const targetKey = `${m.msgIndex}:${m.partIndex}`;
+    let list = stripByTarget.get(targetKey);
+    if (!list) {
+      list = [];
+      stripByTarget.set(targetKey, list);
+    }
+    list.push({ start: m.start, end: m.end });
+  }
+
+  if (stripByTarget.size === 0) return afterPass1;
+
+  const result: CodexMessage[] = [];
+  for (let i = 0; i < afterPass1.length; i += 1) {
+    const msg = afterPass1[i]!;
+    if (msg.role !== "developer" && msg.role !== "user") {
+      result.push(msg);
+      continue;
+    }
+    if (typeof msg.content === "string") {
+      const ranges = stripByTarget.get(`${i}:-1`);
+      if (!ranges) {
+        result.push(msg);
+        continue;
+      }
+      const nextText = stripTextRanges(msg.content, ranges);
+      if (nextText.length > 0) result.push({ ...msg, content: nextText });
+      continue;
+    }
+    const nextParts: CodexContentPart[] = [];
+    let modified = false;
+    for (let p = 0; p < msg.content.length; p += 1) {
+      const part = msg.content[p]!;
+      const ranges = part.type === "text" ? stripByTarget.get(`${i}:${p}`) : undefined;
+      if (!ranges) {
+        nextParts.push(part);
+        continue;
+      }
+      modified = true;
+      const nextText = stripTextRanges((part as { type: "text"; text: string }).text, ranges);
+      if (nextText.length > 0) nextParts.push({ type: "text", text: nextText });
+    }
+    if (!modified) {
+      result.push(msg);
+    } else if (nextParts.length > 0) {
+      result.push({ ...msg, content: nextParts });
+    }
+  }
+  return result;
+}
+
+const THIN_CONTEXT_INLINE_MAX_CHARS = 1_500;
+const THIN_CONTEXT_MAX_SMALL_INLINE = 6;
+
+function deferredRecordLabel(content: string, fallbackRole: string): string {
+  const firstLine = content
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .find(line => line.length > 0);
+  if (!firstLine) return fallbackRole;
+  return firstLine.length > 60 ? `${firstLine.slice(0, 57)}...` : firstLine;
+}
+
+function deferredMessageText(message: CodexMessage): { role: string; content: string } {
+  const role = message.role === "toolResult"
+    ? "tool_result"
+    : message.role === "agentMessage"
+      ? "agent_message"
+      : message.role;
+  const plain = plainMessageText(message);
+  if (plain !== undefined) return { role, content: plain };
+  return { role, content: JSON.stringify(message.content) };
 }
 
 function messageEnvelope(
@@ -719,14 +913,74 @@ export function compileChatGptWebPrompt(
       "</codex_transport_resume>",
     ];
   const backendModel = parsed.modelId === CHATGPT_WEB_LUNA_MODEL_ID ? CHATGPT_WEB_LUNA_MODEL_ID : CHATGPT_WEB_MODEL_ID;
+  const thinRetrievalEnabled = manualControl && profile.thinContextRetrieval === true && !parsed._compactionRequest && !isSlimResume;
   const build = (sourceMessages: readonly CodexMessage[], omittedMessages = 0): CompiledChatGptWebPrompt => {
+    const deferredContextRecords: DeferredContextRecord[] = [];
+    let effectiveSystem = system;
+    let effectiveSourceMessages = sourceMessages;
+    if (thinRetrievalEnabled) {
+      let sysCounter = 0;
+      const inlineSystem: string[] = [];
+      for (const entry of system) {
+        if (entry.length > THIN_CONTEXT_INLINE_MAX_CHARS) {
+          deferredContextRecords.push({
+            id: `sys_${sysCounter++}`,
+            role: "system",
+            label: deferredRecordLabel(entry, "system"),
+            chars: entry.length,
+            content: entry,
+          });
+        } else {
+          inlineSystem.push(entry);
+        }
+      }
+      effectiveSystem = inlineSystem;
+
+      const latestSummaryIndex = sourceMessages.findLastIndex(message =>
+        message.role === "user" && isReadableCompactionSummaryText(plainMessageText(message))
+      );
+      const alwaysInlineIndices = new Set<number>();
+      if (latestSummaryIndex >= 0) alwaysInlineIndices.add(latestSummaryIndex);
+      if (sourceMessages.length >= 1) alwaysInlineIndices.add(sourceMessages.length - 1);
+      if (sourceMessages.length >= 2) alwaysInlineIndices.add(sourceMessages.length - 2);
+
+      const smallInlineIndices = new Set<number>();
+      for (let i = sourceMessages.length - 1; i >= 0; i -= 1) {
+        if (alwaysInlineIndices.has(i)) continue;
+        if (smallInlineIndices.size >= THIN_CONTEXT_MAX_SMALL_INLINE) break;
+        const serializedLen = JSON.stringify(sourceMessages[i]).length;
+        if (serializedLen <= THIN_CONTEXT_INLINE_MAX_CHARS) {
+          smallInlineIndices.add(i);
+        }
+      }
+
+      const inlineMessages: CodexMessage[] = [];
+      let ctxCounter = 0;
+      for (let i = 0; i < sourceMessages.length; i += 1) {
+        const message = sourceMessages[i]!;
+        if (alwaysInlineIndices.has(i) || smallInlineIndices.has(i)) {
+          inlineMessages.push(message);
+        } else {
+          const { role, content } = deferredMessageText(message);
+          deferredContextRecords.push({
+            id: `ctx_${ctxCounter++}`,
+            role,
+            label: deferredRecordLabel(content, role),
+            chars: content.length,
+            content,
+          });
+        }
+      }
+      effectiveSourceMessages = inlineMessages;
+    }
+
     const images: ChatGptWebPromptImage[] = [];
     const budget: ImageBudget = {
       seen: 0,
-      dropped: Math.max(0, countChatGptContextImages(sourceMessages) - CHATGPT_MAX_INPUT_IMAGES),
+      dropped: Math.max(0, countChatGptContextImages(effectiveSourceMessages) - CHATGPT_MAX_INPUT_IMAGES),
     };
     const skillFiles: ChatGptSkillFile[] = [];
-    const messages = sourceMessages.map(message => {
+    const messages = effectiveSourceMessages.map(message => {
       if (attachSkills && message.role === "user" && message.origin === "codex_skill") {
         const file = selectedSkillFile(message);
         if (!skillFiles.some(existing => existing.name === file.name)) skillFiles.push(file);
@@ -741,8 +995,9 @@ export function compileChatGptWebPrompt(
       ...(skillFiles.length ? { skillFiles } : {}),
       ...(mode.localTools && !manualControl && !parsed._compactionRequest ? { turnToken } : {}),
       ...(options?.includeContextTokenBreakdown
-        ? { contextTokenBreakdown: contextTokenBreakdown(system, messages, multipartEnabled) }
+        ? { contextTokenBreakdown: contextTokenBreakdown(effectiveSystem, messages, multipartEnabled) }
         : {}),
+      ...(deferredContextRecords.length > 0 ? { deferredContextRecords } : {}),
     };
     const answerContract = isSlimResume
       ? ""
@@ -828,7 +1083,13 @@ export function compileChatGptWebPrompt(
       }
       throw new Error("No Bigger Context staging allocation is available");
     }
-    const envelopeJson = withoutRetiredTurnHandles(JSON.stringify({ version: 3, system, messages }));
+    const envelopeJson = withoutRetiredTurnHandles(JSON.stringify({ version: 3, system: effectiveSystem, messages }));
+    const deferredIndexBlock = deferredContextRecords.length > 0 ? [
+      "Larger or older context records were kept locally to keep this prompt compact. Use codex_context_read(request_id, { ids, query }) only if you need specific details not already present above.",
+      "<codex_deferred_context_index>",
+      JSON.stringify(deferredContextRecords.map(({ id, role, label, chars }) => ({ id, role, label, chars }))),
+      "</codex_deferred_context_index>",
+    ] : [];
     const text = [
       ...sharedContract,
       ...skillContract,
@@ -844,6 +1105,7 @@ export function compileChatGptWebPrompt(
       envelopeJson,
       "</codex_context_json>",
       "```",
+      ...deferredIndexBlock,
       ...resume,
     ].join("\n");
     return { text, images, ...attachments };
@@ -852,6 +1114,9 @@ export function compileChatGptWebPrompt(
   let sourceMessages = withoutSupersededModelSwitchContracts(restoreCompactionTaskMessages(
     parsed, extractChatGptTurnIdentity(parsed), chatGptTurnUserRevisionHistory(parsed),
   ));
+  if (profile.deduplicateContext === true) {
+    sourceMessages = deduplicateContextMessages(sourceMessages);
+  }
   const initialMessageCount = sourceMessages.length;
   let compiled = build(sourceMessages);
   if (!parsed._compactionRequest) return compiled;

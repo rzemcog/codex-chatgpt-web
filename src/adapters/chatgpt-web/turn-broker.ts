@@ -8,6 +8,13 @@ import {
   type CompactionTransactionHandle,
 } from "./compaction-transaction";
 import type { ChatGptTurnEnvironment } from "./environment";
+import type { DeferredContextRecord } from "./prompt";
+
+export interface SafeTurnOptions {
+  maxToolResultChars?: number;
+  conversationKey?: string;
+  deferredContextRecords?: DeferredContextRecord[];
+}
 import { chatGptToolTimeoutError } from "./adapter-error";
 import { subagentModelObservation } from "./mcp-observation";
 
@@ -95,6 +102,7 @@ interface SafeTurnControl {
   sentWaiters: Set<SafeWaiter<void>>;
   startWaiters: Set<SafeWaiter<void>>;
   completionWaiters: Set<SafeWaiter<string>>;
+  options?: SafeTurnOptions;
 }
 
 interface TurnChannel {
@@ -134,6 +142,7 @@ interface BrokerRequest {
     | "owner_register"
     | "owner_register_safe"
     | "owner_update"
+    | "owner_update_safe_options"
     | "owner_safe_sent"
     | "owner_next"
     | "owner_complete"
@@ -168,6 +177,7 @@ interface BrokerRequest {
   finalAnswer?: string;
   contract?: "native" | "safe";
   failure?: BrokerRetirementFailure;
+  safeOptions?: SafeTurnOptions;
 }
 
 interface BrokerResponse {
@@ -279,8 +289,11 @@ export interface TurnBrokerOwner {
     surfaceNonce: string,
     ttlMs?: number,
     traceId?: string,
+    externalOwner?: boolean,
+    safeOptions?: SafeTurnOptions,
   ): Promise<string>;
   updateEnvironment(token: string, environment: ChatGptTurnEnvironment): void | Promise<void>;
+  updateSafeOptions(token: string, safeOptions: SafeTurnOptions): void | Promise<void>;
   confirmSafeTurnSent(
     token: string,
     surfaceNonce: string,
@@ -389,6 +402,7 @@ export class TurnBroker implements TurnBrokerOwner {
     ttlMs?: number,
     traceId = "unknown",
     externalOwner = false,
+    safeOptions?: SafeTurnOptions,
   ): Promise<string> {
     assertSurfaceNonce(surfaceNonce);
     const token = await this.register(environment, ttlMs, traceId, externalOwner, "request");
@@ -402,8 +416,19 @@ export class TurnBroker implements TurnBrokerOwner {
       sentWaiters: new Set(),
       startWaiters: new Set(),
       completionWaiters: new Set(),
+      ...(safeOptions ? { options: structuredClone(safeOptions) } : {}),
     };
     return token;
+  }
+
+  updateSafeOptions(token: string, safeOptions: SafeTurnOptions): void {
+    this.prune();
+    const channel = this.channels.get(token);
+    if (!channel?.safe) throw new Error("Zero Risk turn token is invalid or expired");
+    channel.safe.options = {
+      ...channel.safe.options,
+      ...structuredClone(safeOptions),
+    };
   }
 
   async beginCompactionTransaction(
@@ -978,7 +1003,7 @@ export class TurnBroker implements TurnBrokerOwner {
     if (!request || typeof request !== "object" || typeof request.id !== "string" || request.id.length === 0 || request.id.length > 256) {
       throw new Error("turn broker request id is invalid");
     }
-    if (!["claim", "resolve", "release", "invoke", "owner_status", "owner_register", "owner_register_safe", "owner_update", "owner_safe_sent", "owner_next", "owner_complete", "owner_completion_fence_begin", "owner_completion_fence_commit", "owner_wait_retirement", "owner_revoke", "owner_safe_wait_start", "owner_safe_wait_completion", "owner_request_compaction", "owner_compaction_delivery_count", "safe_start", "safe_complete", "activity_complete", "submit_compaction_handoff"].includes(request.method)) {
+    if (!["claim", "resolve", "release", "invoke", "owner_status", "owner_register", "owner_register_safe", "owner_update", "owner_update_safe_options", "owner_safe_sent", "owner_next", "owner_complete", "owner_completion_fence_begin", "owner_completion_fence_commit", "owner_wait_retirement", "owner_revoke", "owner_safe_wait_start", "owner_safe_wait_completion", "owner_request_compaction", "owner_compaction_delivery_count", "safe_start", "safe_complete", "activity_complete", "submit_compaction_handoff"].includes(request.method)) {
       throw new Error("turn broker method is invalid");
     }
   }
@@ -1035,11 +1060,20 @@ export class TurnBroker implements TurnBrokerOwner {
         request.ttlMs,
         request.traceId,
         true,
+        request.safeOptions,
       ).then(token => ({ token }));
     }
     if (request.method === "owner_update") {
       if (!request.token) throw new Error("turn owner token is required");
       this.updateEnvironment(request.token, ownerEnvironment(request.environment));
+      return { updated: true };
+    }
+    if (request.method === "owner_update_safe_options") {
+      if (!request.token) throw new Error("turn owner token is required");
+      if (!request.safeOptions || typeof request.safeOptions !== "object") {
+        throw new Error("turn owner safe options are required");
+      }
+      this.updateSafeOptions(request.token, request.safeOptions);
       return { updated: true };
     }
     if (request.method === "owner_safe_sent") {
@@ -1154,13 +1188,25 @@ export class TurnBroker implements TurnBrokerOwner {
         if (!existing || existing.token !== token || existing.channel !== activeChannel) {
           throw new Error("turn token binding state is inconsistent");
         }
-        return { bindingId: activeChannel.bindingId, activityId, environment: activeChannel.environment };
+        return {
+          bindingId: activeChannel.bindingId,
+          activityId,
+          environment: activeChannel.environment,
+          ...(activeChannel.safe?.options ? { safeOptions: activeChannel.safe.options } : {}),
+          ...(activeChannel.safe ? { traceId: activeChannel.traceId } : {}),
+        };
       }
       this.pending.delete(token);
       const bindingId = opaqueId("binding");
       activeChannel.bindingId = bindingId;
       this.bindings.set(bindingId, { token, channel: activeChannel });
-      return { bindingId, activityId, environment: activeChannel.environment };
+      return {
+        bindingId,
+        activityId,
+        environment: activeChannel.environment,
+        ...(activeChannel.safe?.options ? { safeOptions: activeChannel.safe.options } : {}),
+        ...(activeChannel.safe ? { traceId: activeChannel.traceId } : {}),
+      };
     }
 
     const bindingId = request.bindingId;
@@ -1469,6 +1515,8 @@ export class RemoteTurnBroker implements TurnBrokerOwner {
     surfaceNonce: string,
     ttlMs?: number,
     traceId = "unknown",
+    _externalOwner = false,
+    safeOptions?: SafeTurnOptions,
   ): Promise<string> {
     assertSurfaceNonce(surfaceNonce);
     const response = await callTurnBroker<{ token?: unknown }>(this.socketPath, {
@@ -1477,6 +1525,7 @@ export class RemoteTurnBroker implements TurnBrokerOwner {
       surfaceNonce,
       ...(ttlMs !== undefined ? { ttlMs } : {}),
       ...(traceId !== "unknown" ? { traceId } : {}),
+      ...(safeOptions ? { safeOptions } : {}),
     });
     if (typeof response.token !== "string" || !response.token.startsWith("request_")) {
       throw new Error("DEV Zero Risk turn owner received an invalid broker request id");
@@ -1486,6 +1535,10 @@ export class RemoteTurnBroker implements TurnBrokerOwner {
 
   async updateEnvironment(token: string, environment: ChatGptTurnEnvironment): Promise<void> {
     await callTurnBroker(this.socketPath, { method: "owner_update", token, environment });
+  }
+
+  async updateSafeOptions(token: string, safeOptions: SafeTurnOptions): Promise<void> {
+    await callTurnBroker(this.socketPath, { method: "owner_update_safe_options", token, safeOptions });
   }
 
   async confirmSafeTurnSent(
