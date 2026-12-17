@@ -2,7 +2,11 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { compileChatGptWebPrompt, deduplicateContextMessages } from "../src/adapters/chatgpt-web/prompt";
+import {
+  compileChatGptWebPrompt,
+  deduplicateContextMessages,
+  THIN_CONTEXT_INLINE_CHAR_BUDGET,
+} from "../src/adapters/chatgpt-web/prompt";
 import {
   COMPACT_PROMPT_PROFILE,
   getDefaultPromptProfileId,
@@ -467,42 +471,143 @@ describe("prompt profiles", () => {
     expect(standardCompiled.deferredContextRecords).toBeUndefined();
   });
 
-  test("thinContextRetrieval offloads older large records and keeps summary and latest 2 messages inline", () => {
-    const thinProfile: PromptProfile = {
-      id: "thin-test",
-      name: "Thin Test",
-      baseProfile: "compact",
-      exposeAsModel: true,
-      slimResumePrompt: true,
-      slimCompactionPrompt: true,
-      thinContextRetrieval: true,
-    };
-    const bigSystem = `SYSTEM_LARGE_${"S".repeat(1_800)}`;
-    const bigOlderUser = `OLDER_LARGE_${"U".repeat(1_800)}`;
-    const summaryText = `${SUMMARY_PREFIX}\n${"C".repeat(1_800)}`;
+  const thinProfile: PromptProfile = {
+    id: "thin-test",
+    name: "Thin Test",
+    baseProfile: "compact",
+    exposeAsModel: true,
+    slimResumePrompt: true,
+    slimCompactionPrompt: true,
+    thinContextRetrieval: true,
+  };
+
+  test("thinContextRetrieval keeps all context inline when total serialized size is within budget", () => {
+    const systemEntry = `SYSTEM_RULES_${"S".repeat(6_000)}`;
+    const developerEntry = `DEV_RULES_${"D".repeat(8_000)}`;
+    const olderUser = `OLDER_USER_${"U".repeat(10_000)}`;
+    const summaryText = `${SUMMARY_PREFIX}\n${"C".repeat(4_000)}`;
     const compiled = compileChatGptWebPrompt({
       modelId: "chatgpt-web-zero-risk",
       stream: true,
       options: {},
       context: {
-        systemPrompt: [bigSystem, "small system"],
+        systemPrompt: [systemEntry],
         messages: [
-          { role: "user", content: bigOlderUser, timestamp: 1 },
-          { role: "user", content: summaryText, timestamp: 2 },
-          { role: "assistant", content: [{ type: "text", text: "Previous reply" }], timestamp: 3 },
+          { role: "developer", content: developerEntry, timestamp: 1 },
+          { role: "user", content: olderUser, timestamp: 2 },
+          { role: "user", content: summaryText, timestamp: 3 },
+          { role: "assistant", content: [{ type: "text", text: "Previous reply" }], timestamp: 4 },
+          { role: "user", content: "Latest active user request", timestamp: 5 },
+        ],
+      },
+    }, capabilities, requestId, { manualControl: true, promptProfile: thinProfile });
+
+    expect(compiled.deferredContextRecords).toBeUndefined();
+    expect(compiled.text).not.toContain("<codex_deferred_context_index>");
+    expect(compiled.text).toContain(systemEntry);
+    expect(compiled.text).toContain(developerEntry);
+    expect(compiled.text).toContain(olderUser);
+    expect(compiled.text).toContain("Latest active user request");
+  });
+
+  test("thinContextRetrieval offloads oldest history first over 50KB while keeping summary, last 2 messages, and developer instructions inline", () => {
+    const systemEntry = `SYSTEM_ENTRY_${"S".repeat(3_500)}`;
+    const activeDeveloper = `ACTIVE_DEV_RULES_${"D".repeat(3_800)}`;
+    const oldestUser = `OLDEST_USER_${"A".repeat(22_000)}`;
+    const oldestAssistant = `OLDEST_ASSISTANT_${"B".repeat(35_000)}`;
+    const newerHistoryUser = `NEWER_HISTORY_${"N".repeat(10_000)}`;
+    const summaryText = `${SUMMARY_PREFIX}\n${"C".repeat(2_000)}`;
+    const compiled = compileChatGptWebPrompt({
+      modelId: "chatgpt-web-zero-risk",
+      stream: true,
+      options: {},
+      context: {
+        systemPrompt: [systemEntry],
+        messages: [
+          { role: "developer", content: activeDeveloper, timestamp: 1 },
+          { role: "user", content: oldestUser, timestamp: 2 },
+          { role: "assistant", content: [{ type: "text", text: oldestAssistant }], timestamp: 3 },
+          { role: "user", content: newerHistoryUser, timestamp: 4 },
+          { role: "user", content: summaryText, timestamp: 5 },
+          { role: "assistant", content: [{ type: "text", text: "Recent assistant reply" }], timestamp: 6 },
+          { role: "user", content: "Latest active user request", timestamp: 7 },
+        ],
+      },
+    }, capabilities, requestId, { manualControl: true, promptProfile: thinProfile });
+
+    expect(THIN_CONTEXT_INLINE_CHAR_BUDGET).toBe(50_000);
+    expect(compiled.deferredContextRecords).toBeDefined();
+    expect(compiled.deferredContextRecords!.map(r => r.id)).toEqual(["ctx_0", "ctx_1"]);
+    expect(compiled.deferredContextRecords!.map(r => r.role)).toEqual(["user", "assistant"]);
+    expect(compiled.text).toContain("<codex_deferred_context_index>");
+    expect(compiled.text).toContain("This turn continues an already-initialized session (see the compaction summary above).");
+    expect(compiled.text).toContain("do not re-read them from disk");
+    expect(compiled.text).toContain("codex_context_read(request_id, { ids, query })");
+    expect(compiled.text).not.toContain(oldestUser);
+    expect(compiled.text).not.toContain(oldestAssistant);
+    expect(compiled.text).toContain(systemEntry);
+    expect(compiled.text).toContain(activeDeveloper);
+    expect(compiled.text).toContain(newerHistoryUser);
+    expect(compiled.text).toContain("CCCCCCCCCCCCCCCC");
+    expect(compiled.text).toContain("Recent assistant reply");
+    expect(compiled.text).toContain("Latest active user request");
+  });
+
+  test("thinContextRetrieval uses concise deferred notice when no compaction summary is present", () => {
+    const oldUser1 = `OLD_USER_1_${"U".repeat(28_000)}`;
+    const oldToolResult = `OLD_TOOL_${"T".repeat(28_000)}`;
+    const recentReply = `RECENT_REPLY_${"R".repeat(25_000)}`;
+    const compiled = compileChatGptWebPrompt({
+      modelId: "chatgpt-web-zero-risk",
+      stream: true,
+      options: {},
+      context: {
+        systemPrompt: ["small system"],
+        messages: [
+          { role: "user", content: oldUser1, timestamp: 1 },
+          { role: "toolResult", toolCallId: "tc_1", toolName: "read_file", isError: false, content: [{ type: "text", text: oldToolResult }], timestamp: 2 },
+          { role: "assistant", content: [{ type: "text", text: recentReply }], timestamp: 3 },
           { role: "user", content: "Latest active user request", timestamp: 4 },
         ],
       },
     }, capabilities, requestId, { manualControl: true, promptProfile: thinProfile });
 
     expect(compiled.deferredContextRecords).toBeDefined();
-    expect(compiled.deferredContextRecords!.map(r => r.id)).toEqual(["sys_0", "ctx_0"]);
-    expect(compiled.text).toContain("<codex_deferred_context_index>");
-    expect(compiled.text).toContain("codex_context_read(request_id, { ids, query })");
-    expect(compiled.text).not.toContain(bigSystem);
-    expect(compiled.text).not.toContain(bigOlderUser);
-    expect(compiled.text).toContain("small system");
-    expect(compiled.text).toContain("CCCCCCCCCCCCCCCC");
+    expect(compiled.deferredContextRecords!.map(r => r.role)).toEqual(["user", "tool_result"]);
+    expect(compiled.text).toContain("Larger or older context records were kept locally to keep this prompt compact.");
+    expect(compiled.text).not.toContain("continues an already-initialized session");
+  });
+
+  test("thinContextRetrieval offloads large developer blocks in Priority 2 when history offloading alone stays over budget", () => {
+    const hugeSystem = `HUGE_SYS_${"S".repeat(28_000)}`;
+    const hugeOlderDev = `HUGE_OLD_DEV_${"D".repeat(28_000)}`;
+    const smallNewDev = `SMALL_NEW_DEV_${"d".repeat(1_500)}`;
+    const oldUser = `OLD_USER_${"U".repeat(5_000)}`;
+    const recentReply = `RECENT_REPLY_${"R".repeat(24_000)}`;
+    const compiled = compileChatGptWebPrompt({
+      modelId: "chatgpt-web-zero-risk",
+      stream: true,
+      options: {},
+      context: {
+        systemPrompt: [hugeSystem],
+        messages: [
+          { role: "developer", content: hugeOlderDev, timestamp: 1 },
+          { role: "developer", content: smallNewDev, timestamp: 2 },
+          { role: "user", content: oldUser, timestamp: 3 },
+          { role: "assistant", content: [{ type: "text", text: recentReply }], timestamp: 4 },
+          { role: "user", content: "Latest active user request", timestamp: 5 },
+        ],
+      },
+    }, capabilities, requestId, { manualControl: true, promptProfile: thinProfile });
+
+    expect(compiled.deferredContextRecords).toBeDefined();
+    expect(compiled.deferredContextRecords!.map(r => r.id)).toEqual(["sys_0", "ctx_0", "ctx_1"]);
+    expect(compiled.deferredContextRecords!.map(r => r.role)).toEqual(["system", "developer", "user"]);
+    expect(compiled.text).not.toContain(hugeSystem);
+    expect(compiled.text).not.toContain(hugeOlderDev);
+    expect(compiled.text).not.toContain(oldUser);
+    expect(compiled.text).toContain(smallNewDev);
+    expect(compiled.text).toContain(recentReply);
     expect(compiled.text).toContain("Latest active user request");
   });
 });

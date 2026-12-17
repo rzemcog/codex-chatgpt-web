@@ -491,8 +491,8 @@ export function deduplicateContextMessages(messages: readonly CodexMessage[]): C
   return result;
 }
 
-const THIN_CONTEXT_INLINE_MAX_CHARS = 1_500;
-const THIN_CONTEXT_MAX_SMALL_INLINE = 6;
+export const THIN_CONTEXT_INLINE_CHAR_BUDGET = 50_000;
+const THIN_CONTEXT_LARGE_INSTRUCTION_CHARS = 4_000;
 
 function deferredRecordLabel(content: string, fallbackRole: string): string {
   const firstLine = content
@@ -919,59 +919,95 @@ export function compileChatGptWebPrompt(
     let effectiveSystem = system;
     let effectiveSourceMessages = sourceMessages;
     if (thinRetrievalEnabled) {
-      let sysCounter = 0;
-      const inlineSystem: string[] = [];
-      for (const entry of system) {
-        if (entry.length > THIN_CONTEXT_INLINE_MAX_CHARS) {
-          deferredContextRecords.push({
-            id: `sys_${sysCounter++}`,
-            role: "system",
-            label: deferredRecordLabel(entry, "system"),
-            chars: entry.length,
-            content: entry,
-          });
-        } else {
-          inlineSystem.push(entry);
-        }
-      }
-      effectiveSystem = inlineSystem;
+      const systemSizes = system.map(entry => JSON.stringify(entry).length);
+      const messageSizes = sourceMessages.map(message => JSON.stringify(message).length);
+      let remainingChars = systemSizes.reduce((sum, n) => sum + n, 0)
+        + messageSizes.reduce((sum, n) => sum + n, 0);
 
-      const latestSummaryIndex = sourceMessages.findLastIndex(message =>
-        message.role === "user" && isReadableCompactionSummaryText(plainMessageText(message))
-      );
-      const alwaysInlineIndices = new Set<number>();
-      if (latestSummaryIndex >= 0) alwaysInlineIndices.add(latestSummaryIndex);
-      if (sourceMessages.length >= 1) alwaysInlineIndices.add(sourceMessages.length - 1);
-      if (sourceMessages.length >= 2) alwaysInlineIndices.add(sourceMessages.length - 2);
+      if (remainingChars > THIN_CONTEXT_INLINE_CHAR_BUDGET) {
+        const latestSummaryIndex = sourceMessages.findLastIndex(message =>
+          message.role === "user" && isReadableCompactionSummaryText(plainMessageText(message))
+        );
+        const pinnedMessageIndices = new Set<number>();
+        if (latestSummaryIndex >= 0) pinnedMessageIndices.add(latestSummaryIndex);
+        if (sourceMessages.length >= 1) pinnedMessageIndices.add(sourceMessages.length - 1);
+        if (sourceMessages.length >= 2) pinnedMessageIndices.add(sourceMessages.length - 2);
 
-      const smallInlineIndices = new Set<number>();
-      for (let i = sourceMessages.length - 1; i >= 0; i -= 1) {
-        if (alwaysInlineIndices.has(i)) continue;
-        if (smallInlineIndices.size >= THIN_CONTEXT_MAX_SMALL_INLINE) break;
-        const serializedLen = JSON.stringify(sourceMessages[i]).length;
-        if (serializedLen <= THIN_CONTEXT_INLINE_MAX_CHARS) {
-          smallInlineIndices.add(i);
-        }
-      }
+        const offloadedSystem = new Array<boolean>(system.length).fill(false);
+        const offloadedMessages = new Array<boolean>(sourceMessages.length).fill(false);
 
-      const inlineMessages: CodexMessage[] = [];
-      let ctxCounter = 0;
-      for (let i = 0; i < sourceMessages.length; i += 1) {
-        const message = sourceMessages[i]!;
-        if (alwaysInlineIndices.has(i) || smallInlineIndices.has(i)) {
-          inlineMessages.push(message);
-        } else {
-          const { role, content } = deferredMessageText(message);
-          deferredContextRecords.push({
-            id: `ctx_${ctxCounter++}`,
-            role,
-            label: deferredRecordLabel(content, role),
-            chars: content.length,
-            content,
-          });
+        // Priority 1: older non-pinned conversation/tool history from oldest to newest.
+        for (let i = 0; i < sourceMessages.length && remainingChars > THIN_CONTEXT_INLINE_CHAR_BUDGET; i += 1) {
+          if (pinnedMessageIndices.has(i)) continue;
+          if (sourceMessages[i]!.role === "developer") continue;
+          offloadedMessages[i] = true;
+          remainingChars -= messageSizes[i]!;
         }
+
+        // Priority 2: larger (> 4_000 chars) system entries and non-pinned developer instructions from oldest to newest.
+        for (let i = 0; i < system.length && remainingChars > THIN_CONTEXT_INLINE_CHAR_BUDGET; i += 1) {
+          if (system[i]!.length <= THIN_CONTEXT_LARGE_INSTRUCTION_CHARS) continue;
+          offloadedSystem[i] = true;
+          remainingChars -= systemSizes[i]!;
+        }
+        for (let i = 0; i < sourceMessages.length && remainingChars > THIN_CONTEXT_INLINE_CHAR_BUDGET; i += 1) {
+          if (offloadedMessages[i] || pinnedMessageIndices.has(i)) continue;
+          const message = sourceMessages[i]!;
+          if (message.role !== "developer") continue;
+          if (deferredMessageText(message).content.length <= THIN_CONTEXT_LARGE_INSTRUCTION_CHARS) continue;
+          offloadedMessages[i] = true;
+          remainingChars -= messageSizes[i]!;
+        }
+
+        // Priority 3: last resort for any remaining non-pinned system or developer entries from oldest to newest.
+        for (let i = 0; i < system.length && remainingChars > THIN_CONTEXT_INLINE_CHAR_BUDGET; i += 1) {
+          if (offloadedSystem[i]) continue;
+          offloadedSystem[i] = true;
+          remainingChars -= systemSizes[i]!;
+        }
+        for (let i = 0; i < sourceMessages.length && remainingChars > THIN_CONTEXT_INLINE_CHAR_BUDGET; i += 1) {
+          if (offloadedMessages[i] || pinnedMessageIndices.has(i)) continue;
+          offloadedMessages[i] = true;
+          remainingChars -= messageSizes[i]!;
+        }
+
+        let sysCounter = 0;
+        const inlineSystem: string[] = [];
+        for (let i = 0; i < system.length; i += 1) {
+          const entry = system[i]!;
+          if (offloadedSystem[i]) {
+            deferredContextRecords.push({
+              id: `sys_${sysCounter++}`,
+              role: "system",
+              label: deferredRecordLabel(entry, "system"),
+              chars: entry.length,
+              content: entry,
+            });
+          } else {
+            inlineSystem.push(entry);
+          }
+        }
+        effectiveSystem = inlineSystem;
+
+        let ctxCounter = 0;
+        const inlineMessages: CodexMessage[] = [];
+        for (let i = 0; i < sourceMessages.length; i += 1) {
+          const message = sourceMessages[i]!;
+          if (offloadedMessages[i]) {
+            const { role, content } = deferredMessageText(message);
+            deferredContextRecords.push({
+              id: `ctx_${ctxCounter++}`,
+              role,
+              label: deferredRecordLabel(content, role),
+              chars: content.length,
+              content,
+            });
+          } else {
+            inlineMessages.push(message);
+          }
+        }
+        effectiveSourceMessages = inlineMessages;
       }
-      effectiveSourceMessages = inlineMessages;
     }
 
     const images: ChatGptWebPromptImage[] = [];
@@ -1084,8 +1120,14 @@ export function compileChatGptWebPrompt(
       throw new Error("No Bigger Context staging allocation is available");
     }
     const envelopeJson = withoutRetiredTurnHandles(JSON.stringify({ version: 3, system: effectiveSystem, messages }));
+    const hasCompactionSummary = sourceMessages.some(message =>
+      message.role === "user" && isReadableCompactionSummaryText(plainMessageText(message))
+    );
+    const deferredIndexLead = hasCompactionSummary
+      ? "This turn continues an already-initialized session (see the compaction summary above). Previously loaded workspace rules, instructions, and skills are already reflected in the summary and deferred index; do not re-read them from disk or re-load active skills unless a file actually changed. Use codex_context_read(request_id, { ids, query }) only when you need an exact quote not present above."
+      : "Larger or older context records were kept locally to keep this prompt compact. Use codex_context_read(request_id, { ids, query }) only if you need specific details not already present above.";
     const deferredIndexBlock = deferredContextRecords.length > 0 ? [
-      "Larger or older context records were kept locally to keep this prompt compact. Use codex_context_read(request_id, { ids, query }) only if you need specific details not already present above.",
+      deferredIndexLead,
       "<codex_deferred_context_index>",
       JSON.stringify(deferredContextRecords.map(({ id, role, label, chars }) => ({ id, role, label, chars }))),
       "</codex_deferred_context_index>",
